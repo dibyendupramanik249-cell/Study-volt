@@ -1,0 +1,215 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated student profile, notification preferences, streak metadata, and E2EE key salt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Student display name" },
+        "email": { "type": "string", "description": "Student email (PII isolated to owner)" },
+        "dailyGoalMinutes": { "type": "integer", "description": "Daily study goal in minutes" },
+        "notifyLeadMinutes": { "type": "integer", "description": "Default deadline alert lead time in minutes" },
+        "preferredNotifyHour": { "type": "integer", "description": "Preferred daily study alert hour (0-23)" },
+        "preferredNotifyMinute": { "type": "integer", "description": "Preferred daily study alert minute (0-59)" },
+        "currentStreak": { "type": "integer", "description": "Current consecutive study days streak" },
+        "e2eeSalt": { "type": "string", "description": "Base64 salt for cross-device E2EE passphrase key derivation" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "dailyGoalMinutes", "notifyLeadMinutes", "preferredNotifyHour", "preferredNotifyMinute", "currentStreak", "createdAt", "updatedAt"]
+    },
+    "StudyPlanItem": {
+      "title": "StudyPlanItem",
+      "description": "Scheduled study session or deadline synced with customizable notification settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "dueAtMillis": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "notifyEnabled": { "type": "boolean" },
+        "notifyLeadMinutes": { "type": "integer" },
+        "groupId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "subject", "dueAtMillis", "durationMinutes", "completed", "notifyEnabled", "notifyLeadMinutes", "createdAt", "updatedAt"]
+    },
+    "EncryptedNote": {
+      "title": "EncryptedNote",
+      "description": "Client-side AES-256-GCM encrypted study note synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "title": { "type": "string" },
+        "encryptedContent": { "type": "string" },
+        "iv": { "type": "string" },
+        "encrypted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "title", "encryptedContent", "iv", "encrypted", "createdAt", "updatedAt"]
+    },
+    "FlashcardItem": {
+      "title": "FlashcardItem",
+      "description": "AI-generated or manual spaced-repetition flashcard.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deckId": { "type": "string" },
+        "subject": { "type": "string" },
+        "front": { "type": "string" },
+        "back": { "type": "string" },
+        "masteryLevel": { "type": "integer" },
+        "nextReviewAtMillis": { "type": "integer" },
+        "reviewCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deckId", "subject", "front", "back", "masteryLevel", "nextReviewAtMillis", "reviewCount", "createdAt", "updatedAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Active-recall quiz attempt and identified weak topics for tutor adaptation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "topic": { "type": "string" },
+        "score": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "weakTopics": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "topic", "score", "totalQuestions", "weakTopics", "createdAt", "updatedAt"]
+    },
+    "EncryptedBookBackup": {
+      "title": "EncryptedBookBackup",
+      "description": "End-to-end encrypted textbook payload and index metadata backed up by signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "subject": { "type": "string" },
+        "sourceRepo": { "type": "string" },
+        "externalId": { "type": "string" },
+        "encryptedPayload": { "type": "string" },
+        "iv": { "type": "string" },
+        "checksum": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "author", "subject", "sourceRepo", "externalId", "encryptedPayload", "iv", "checksum", "createdAt", "updatedAt"]
+    },
+    "StudyLog": {
+      "title": "StudyLog",
+      "description": "Daily study session duration log per subject for streak and mastery analytics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "subject": { "type": "string" },
+        "minutesStudied": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "subject", "minutesStudied", "createdAt", "updatedAt"]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "Collaborative study group with bounded member list and invite code.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "subject", "description", "inviteCode", "memberUids", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Invite code lookup record pointing to a StudyGroup.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "groupName": { "type": "string" },
+        "subject": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "ownerId", "groupName", "subject", "createdAt", "updatedAt"]
+    },
+    "GroupPost": {
+      "title": "GroupPost",
+      "description": "Shared note, discussion board message, or shared calendar deadline in a StudyGroup.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "postType": { "type": "string", "enum": ["NOTE", "DISCUSSION", "DEADLINE"] },
+        "dueAtMillis": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "authorId", "authorName", "title", "body", "postType", "memberUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile and preferences"
+    },
+    "/users/{userId}/study_plans/{planId}": {
+      "schema": { "$ref": "#/entities/StudyPlanItem" },
+      "description": "User study plan sessions and deadlines"
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/EncryptedNote" },
+      "description": "User E2EE study notes"
+    },
+    "/users/{userId}/flashcards/{cardId}": {
+      "schema": { "$ref": "#/entities/FlashcardItem" },
+      "description": "User flashcards and mastery status"
+    },
+    "/users/{userId}/quiz_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "User active recall quiz attempts"
+    },
+    "/users/{userId}/encrypted_books/{bookId}": {
+      "schema": { "$ref": "#/entities/EncryptedBookBackup" },
+      "description": "User E2EE cloud-backed curriculum books"
+    },
+    "/users/{userId}/study_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StudyLog" },
+      "description": "User daily study time logs"
+    },
+    "/study_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/StudyGroup" },
+      "description": "Collaborative study groups"
+    },
+    "/group_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Invite code lookup for joining study groups"
+    },
+    "/study_groups/{groupId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/GroupPost" },
+      "description": "Real-time group discussion posts, shared notes, and shared deadlines"
+    }
+  }
+}
