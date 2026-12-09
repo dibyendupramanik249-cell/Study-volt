@@ -41,9 +41,18 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
-      - name: Grant execute permission for Gradle wrapper
-        run: chmod +x gradlew
+      - name: Prepare Gradle runner
+        run: |
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "Gradle wrapper not found in repository; using installed gradle"
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
 
       - name: Check signing configuration
         id: config
@@ -80,11 +89,11 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\r\n ' | base64 --decode > app/google-services.json
 
       - name: Run JVM unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: "$GRADLE_CMD" :app:testDebugUnitTest --no-daemon
 
       - name: Build signed Debug APK (Google Sign-In SHA-1)
         if: inputs.build_variant != 'release'
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: "$GRADLE_CMD" :app:assembleDebug --no-daemon
 
       - name: Verify Debug APK signature
         if: inputs.build_variant != 'release'
@@ -114,7 +123,7 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
         run: |
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
-          ./gradlew :app:assembleRelease --no-daemon
+          "$GRADLE_CMD" :app:assembleRelease --no-daemon
 
           APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$APK_PATH" ]; then
