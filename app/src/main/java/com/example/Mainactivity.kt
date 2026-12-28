@@ -15034,6 +15034,8 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
                             if (remoteStarted) {
                                 try { remoteCtrl.destroy() } catch (_: Exception) {}
                             }
+                            try { hotspot.stop() } catch (_: Exception) {}
+                            if (pulseBeamHotspot === hotspot) pulseBeamHotspot = null
                             runOnUiThread {
                                 Toast.makeText(this, "Failed to start server: ${e.message}", Toast.LENGTH_LONG).show()
                             }
@@ -15304,6 +15306,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
     override fun onDestroy() {
         try { dismissThreeDotMenu(immediate = true) } catch (_: Exception) {}
         try { deviceConnectController.shutdown() } catch (_: Exception) {}
+        try { stopPulseBeamSession() } catch (_: Exception) {}
         try { musicSleepTimer.cancel() } catch (_: Exception) {}
         if (!isFinishing) {
             // The SYSTEM destroyed us (memory, config change, picker round-trip).
@@ -15312,7 +15315,6 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             if (instance === this) instance = null
             try { webView.removeCallbacks(glowRunnable) } catch (_: Throwable) {}
             musicStop()
-            stopPulseBeamSession()
         super.onDestroy()
             return
         }
