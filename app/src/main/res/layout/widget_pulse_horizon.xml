@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="64dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/widget_background"
+    android:paddingStart="14dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp">
+
+    <!-- Logo and Title -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingEnd="12dp">
+
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:src="@mipmap/ic_launcher"
+            android:contentDescription="Pulse Horizon Logo" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Pulse"
+            android:textColor="#F5F5F7"
+            android:textSize="13sp"
+            android:fontFamily="sans-serif-medium"
+            android:paddingStart="8dp" />
+    </LinearLayout>
+
+    <!-- Shortcut 1: Web Search -->
+    <LinearLayout
+        android:id="@+id/widget_btn_search"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:background="@drawable/widget_btn_bg"
+        android:clickable="true"
+        android:focusable="true"
+        android:layout_marginEnd="8dp">
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:src="@android:drawable/ic_menu_search"
+            android:tint="#0A84FF"
+            android:contentDescription="Search" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Search"
+            android:textColor="#F5F5F7"
+            android:textSize="12.5sp"
+            android:fontFamily="sans-serif-medium"
+            android:paddingStart="6dp" />
+    </LinearLayout>
+
+    <!-- Shortcut 2: Music Visualizer -->
+    <LinearLayout
+        android:id="@+id/widget_btn_visualizer"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:background="@drawable/widget_btn_bg"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:src="@drawable/ic_media_play"
+            android:tint="#38BDF8"
+            android:contentDescription="Visualizer" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Visualizer"
+            android:textColor="#F5F5F7"
+            android:textSize="12.5sp"
+            android:fontFamily="sans-serif-medium"
+            android:paddingStart="6dp" />
+    </LinearLayout>
+
+</LinearLayout>

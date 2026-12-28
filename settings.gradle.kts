@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "StudyVault"
+rootProject.name = "Pulse Horizon"
 
 include(":app")

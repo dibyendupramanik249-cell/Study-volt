@@ -1,18 +1,28 @@
 const {
   initializeTestEnvironment,
-  assertFails,
   assertSucceeds,
+  assertFails,
 } = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
+const { test, describe, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
-let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const DATABASE_ID = "ai-studio-android-pulsehor-dda5d7ee-b99c-4b79-ad94-99c0991aeda9";
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 
-const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
-const emulatorPort = parseInt(emulatorPortStr, 10);
+let testEnv;
+
+function dbFor(uid) {
+  if (!uid) {
+    return testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+  }
+  return testEnv.authenticatedContext(uid).firestore(DATABASE_ID);
+}
 
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
@@ -38,168 +48,181 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated users cannot read or write any user or group documents", async () => {
-  const unauth = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauth.collection("users").doc(ALICE_UID).get());
-  await assertFails(unauth.collection("users").doc(ALICE_UID).collection("study_plans").get());
-  await assertFails(unauth.collection("study_groups").get());
-  await assertFails(unauth.collection("group_invites").doc("STUDY1").get());
-});
+describe("Partha AI Firestore Security Rules", () => {
+  const pastTime = (offsetMs = 2000) => new Date(Date.now() - offsetMs);
 
-test("User profile, study plans, encrypted notes, encrypted books, and logs enforce owner isolation", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = new Date(Date.now() - 2000);
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
-      userId: ALICE_UID,
-      displayName: "Alice",
-      email: "alice@example.com",
-      dailyGoalMinutes: 60,
-      notifyLeadMinutes: 30,
-      preferredNotifyHour: 19,
-      preferredNotifyMinute: 0,
-      currentStreak: 3,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  // Cross-user PII read denied
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
-
-  // Shadow update with ghost field denied
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      isAdmin: true,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Study plan create + partial update
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("plan_1").set({
-      userId: ALICE_UID,
-      title: "Linear Algebra Ch 3",
-      subject: "Mathematics",
-      dueAtMillis: Date.now() + 86400000,
-      durationMinutes: 45,
-      completed: false,
-      notifyEnabled: true,
-      notifyLeadMinutes: 30,
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("study_plans").doc("plan_1").update({
-      completed: true,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  // Encrypted book backup
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("encrypted_books").doc("book_1").set({
-      userId: ALICE_UID,
-      title: "Calculus Vol 1",
-      author: "OpenStax",
-      subject: "Mathematics",
-      sourceRepo: "OpenLibrary",
-      externalId: "OL12345",
-      encryptedPayload: "base64ciphertext==",
-      iv: "base64iv==",
-      checksum: "sha256hex",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("encrypted_books").doc("book_1").get()
-  );
-
-  // Reject future timestamp
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("notes").doc("note_bad").set({
-      userId: ALICE_UID,
-      subject: "Physics",
-      title: "Optics",
-      encryptedContent: "cipher",
-      iv: "iv",
-      encrypted: true,
-      createdAt: new Date(Date.now() + 60000),
-      updatedAt: now,
-    })
-  );
-});
-
-test("Collaborative study groups: batch create, invite lookup, member join, and real-time posts", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const now = new Date(Date.now() - 2000);
-
-  // Batch create group + invite
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("study_groups").doc("grp_1"), {
-    ownerId: ALICE_UID,
-    name: "Algorithms Squad",
-    subject: "Computer Science",
-    description: "Weekly DP & Graph practice",
-    inviteCode: "ALGO26",
-    memberUids: [ALICE_UID],
-    createdAt: now,
-    updatedAt: now,
+  const validUserDoc = (uid) => ({
+    userId: uid,
+    displayName: "Dibyendu",
+    email: "dev@example.com",
+    preferredMode: "search",
+    firebaseAiConnected: true,
+    createdAt: pastTime(5000),
+    updatedAt: pastTime(5000),
   });
-  batch.set(aliceDb.collection("group_invites").doc("ALGO26"), {
-    groupId: "grp_1",
-    ownerId: ALICE_UID,
-    groupName: "Algorithms Squad",
-    subject: "Computer Science",
-    createdAt: now,
-    updatedAt: now,
+
+  const validThreadDoc = (uid) => ({
+    userId: uid,
+    title: "Android 17 SDK notes",
+    mode: "chat",
+    lastPrompt: "How do I target Android 17?",
+    lastReply: "Use compileSdk 37 and targetSdk 37.",
+    messageCount: 2,
+    createdAt: pastTime(5000),
+    updatedAt: pastTime(5000),
   });
-  await assertSucceeds(batch.commit());
 
-  // Unfiltered group list query must fail
-  await assertFails(bobDb.collection("study_groups").get());
-  // Invite list query must fail (only single get allowed)
-  await assertFails(bobDb.collection("group_invites").get());
+  test("unauthenticated users cannot read, list, or write /users or /partha_threads", async () => {
+    const anonDb = dbFor(null);
+    await assertFails(anonDb.collection("users").doc(ALICE_UID).get());
+    await assertFails(anonDb.collection("users").get());
+    await assertFails(anonDb.collection("users").doc(ALICE_UID).set(validUserDoc(ALICE_UID)));
+    await assertFails(
+      anonDb.collection("users").doc(ALICE_UID).collection("partha_threads").doc("t1").get()
+    );
+    await assertFails(
+      anonDb.collection("users").doc(ALICE_UID).collection("partha_threads").get()
+    );
+  });
 
-  // Bob looks up invite by exact code and joins
-  await assertSucceeds(bobDb.collection("group_invites").doc("ALGO26").get());
-  await assertSucceeds(
-    bobDb.collection("study_groups").doc("grp_1").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
+  test("owner can create, read, update, and delete own ParthaUserWorkspace", async () => {
+    const aliceDb = dbFor(ALICE_UID);
+    const ref = aliceDb.collection("users").doc(ALICE_UID);
 
-  // Bob queries his groups using array-contains
-  await assertSucceeds(
-    bobDb.collection("study_groups").where("memberUids", "array-contains", BOB_UID).get()
-  );
+    await assertSucceeds(ref.set(validUserDoc(ALICE_UID)));
+    const snap = await assertSucceeds(ref.get());
+    assert.equal(snap.exists, true);
+    assert.equal(snap.data().displayName, "Dibyendu");
 
-  // Bob creates a discussion post in grp_1 with matching memberUids
-  await assertSucceeds(
-    bobDb.collection("study_groups").doc("grp_1").collection("posts").doc("post_1").set({
-      groupId: "grp_1",
-      authorId: BOB_UID,
-      authorName: "Bob",
-      title: "Dijkstra Notes",
-      body: "Sharing shortest-path summary",
-      postType: "NOTE",
-      memberUids: [ALICE_UID, BOB_UID],
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
+    await assertSucceeds(
+      ref.update({
+        preferredMode: "chat",
+        firebaseAiConnected: true,
+        updatedAt: pastTime(100),
+      })
+    );
 
-  // Bob queries posts with array-contains
-  await assertSucceeds(
-    bobDb.collection("study_groups").doc("grp_1").collection("posts")
-      .where("memberUids", "array-contains", BOB_UID).get()
-  );
+    await assertSucceeds(ref.delete());
+  });
+
+  test("users cannot read, write, list, or delete another user's workspace or threads", async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const adminDb = ctx.firestore(DATABASE_ID);
+      await adminDb.collection("users").doc(ALICE_UID).set(validUserDoc(ALICE_UID));
+      await adminDb
+        .collection("users")
+        .doc(ALICE_UID)
+        .collection("partha_threads")
+        .doc("t1")
+        .set(validThreadDoc(ALICE_UID));
+    });
+
+    const bobDb = dbFor(BOB_UID);
+    await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+    await assertFails(bobDb.collection("users").get());
+    await assertFails(bobDb.collection("users").doc(ALICE_UID).set(validUserDoc(BOB_UID)));
+    await assertFails(
+      bobDb.collection("users").doc(ALICE_UID).update({
+        displayName: "Hacked",
+        updatedAt: pastTime(100),
+      })
+    );
+    await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
+    await assertFails(
+      bobDb.collection("users").doc(ALICE_UID).collection("partha_threads").doc("t1").get()
+    );
+    await assertFails(
+      bobDb.collection("users").doc(ALICE_UID).collection("partha_threads").get()
+    );
+  });
+
+  test("rejects tampered userId, extra keys, invalid mode, future timestamps, or immutable field changes", async () => {
+    const aliceDb = dbFor(ALICE_UID);
+    const ref = aliceDb.collection("users").doc(ALICE_UID);
+
+    // Spoofed userId
+    await assertFails(ref.set(validUserDoc(BOB_UID)));
+
+    // Invalid enum mode
+    await assertFails(
+      ref.set({
+        ...validUserDoc(ALICE_UID),
+        preferredMode: "admin_shell",
+      })
+    );
+
+    // Unexpected extra key
+    await assertFails(
+      ref.set({
+        ...validUserDoc(ALICE_UID),
+        role: "admin",
+      })
+    );
+
+    // Future timestamp rejected
+    await assertFails(
+      ref.set({
+        ...validUserDoc(ALICE_UID),
+        createdAt: new Date(Date.now() + 60000),
+      })
+    );
+
+    // Empty displayName
+    await assertFails(
+      ref.set({
+        ...validUserDoc(ALICE_UID),
+        displayName: "",
+      })
+    );
+
+    // Create valid doc, then test immutability of createdAt & userId
+    await assertSucceeds(ref.set(validUserDoc(ALICE_UID)));
+    await assertFails(
+      ref.update({
+        userId: BOB_UID,
+        updatedAt: pastTime(100),
+      })
+    );
+    await assertFails(
+      ref.update({
+        createdAt: new Date(0),
+        updatedAt: pastTime(100),
+      })
+    );
+  });
+
+  test("owner can create, ordered-list, get, update, and delete own partha_threads with schema validation", async () => {
+    const aliceDb = dbFor(ALICE_UID);
+    const threadsCol = aliceDb.collection("users").doc(ALICE_UID).collection("partha_threads");
+    const threadRef = threadsCol.doc("sess_101");
+
+    await assertSucceeds(threadRef.set(validThreadDoc(ALICE_UID)));
+    await assertSucceeds(threadRef.get());
+
+    const listSnap = await assertSucceeds(
+      threadsCol.orderBy("updatedAt", "desc").limit(20).get()
+    );
+    assert.equal(listSnap.size, 1);
+
+    await assertSucceeds(
+      threadRef.update({
+        title: "Updated title",
+        messageCount: 4,
+        updatedAt: pastTime(100),
+      })
+    );
+
+    // Negative messageCount rejected
+    await assertFails(
+      threadRef.update({
+        messageCount: -1,
+        updatedAt: pastTime(100),
+      })
+    );
+
+    // Invalid document ID rejected
+    await assertFails(threadsCol.doc("bad.id!").set(validThreadDoc(ALICE_UID)));
+
+    await assertSucceeds(threadRef.delete());
+  });
 });

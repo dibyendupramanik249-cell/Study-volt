@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-studyvau-c3d94433-c227-400e-acca-f27550be168b",
+      "database": "ai-studio-android-pulsehor-dda5d7ee-b99c-4b79-ad94-99c0991aeda9",
       "rules": "firestore.rules"
     }
   ],
@@ -9,9 +9,6 @@
     "firestore": {
       "host": "127.0.0.1",
       "port": 8085
-    },
-    "ui": {
-      "enabled": false
     }
   }
 }

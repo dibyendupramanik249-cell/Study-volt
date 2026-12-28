@@ -1,6 +1,6 @@
 {
-  "name": "StudyVault",
-  "description": "Encrypted student study planner with shared calendar, AI flashcards, analytics, study groups, and curriculum book vault.",
+  "name": "Pulse Horizon",
+  "description": "An ultra-lightweight Android privacy browser with true exit wipe, smart cache, and universal download engine.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

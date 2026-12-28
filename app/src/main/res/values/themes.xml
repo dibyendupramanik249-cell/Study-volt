@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.MyApplication" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorAccent">@color/ph_accent_light</item>
+        <item name="android:colorBackground">@color/ph_bg_light</item>
+    </style>
+
+    <style name="Theme.PulseHorizon.Dark" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorAccent">@color/ph_accent_dark</item>
+        <item name="android:colorBackground">@color/ph_bg_dark</item>
+    </style>
+
+    <style name="Theme.PulseHorizon.Light" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorAccent">@color/ph_accent_light</item>
+        <item name="android:colorBackground">@color/ph_bg_light</item>
+    </style>
 </resources>
