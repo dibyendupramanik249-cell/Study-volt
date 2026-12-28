@@ -619,6 +619,25 @@ class DeviceConnectController(
         box.addView(AppleUi.createSectionHeader(activity, pal, "Device Features"))
         val featuresCard = AppleUi.createGroupedCard(activity, pal, 18f)
 
+        if (onOpenPulseBeamHotspot != null) {
+            // 0. Start Hotspot (PulseBeam — temp local-only Wi-Fi + E2EE portal & remote .cmd)
+            val hotspotActive = isPulseBeamActive()
+            featuresCard.addView(
+                AppleUi.createDisclosureRow(
+                    context = activity,
+                    palette = pal,
+                    title = if (hotspotActive) "PulseBeam Hotspot (Active)" else "Start Hotspot (PulseBeam)",
+                    valueText = if (hotspotActive) "Open" else "Start",
+                    subtitle = "Create temp Wi-Fi, open PC portal & download .cmd",
+                    icon = AppleUi.symbolDrawable(activity, "share", pal.teal, 20f),
+                    iconBg = pal.teal
+                ) {
+                    onOpenPulseBeamHotspot.invoke()
+                }.apply { tag = "device_pulsebeam_hotspot_row" }
+            )
+            featuresCard.addView(AppleUi.createSeparator(activity, pal, 66f))
+        }
+
         // 1. Scan to connect
         featuresCard.addView(
             AppleUi.createDisclosureRow(
@@ -685,24 +704,6 @@ class DeviceConnectController(
                 showRemotePcDialog()
             }.apply { tag = "device_remote_pc_row" }
         )
-        if (onOpenPulseBeamHotspot != null) {
-            featuresCard.addView(AppleUi.createSeparator(activity, pal, 66f))
-            // 5. Direct Hotspot (PulseBeam — no Windows app needed)
-            val hotspotActive = isPulseBeamActive()
-            featuresCard.addView(
-                AppleUi.createDisclosureRow(
-                    context = activity,
-                    palette = pal,
-                    title = "Direct Hotspot (PulseBeam)",
-                    valueText = if (hotspotActive) "Active" else "Off",
-                    subtitle = "No PC app — E2EE Wi-Fi browser portal",
-                    icon = AppleUi.symbolDrawable(activity, "share", pal.teal, 20f),
-                    iconBg = pal.teal
-                ) {
-                    onOpenPulseBeamHotspot.invoke()
-                }.apply { tag = "device_pulsebeam_hotspot_row" }
-            )
-        }
         box.addView(featuresCard)
 
         if (getPairedDevice() != null) {
