@@ -14799,11 +14799,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         box.addView(TextView(this).apply {
             setTextColor(colText)
             textSize = 13f
-            text = "SSID: $pulseBeamSsid
-Password: $pulseBeamPassphrase
-Portal: $pulseBeamPortalUrl
-PIN: $pulseBeamPin
-Companion: $cmdUrl"
+            text = "SSID: $pulseBeamSsid\nPassword: $pulseBeamPassphrase\nPortal: $pulseBeamPortalUrl\nPIN: $pulseBeamPin\nCompanion: $cmdUrl"
         })
 
         val remoteLbl = TextView(this).apply {
@@ -15090,8 +15086,7 @@ Companion: $cmdUrl"
         var isScrolling = false
 
         val trackpad = TextView(this).apply {
-            text = "Touchpad
-(1-finger move · tap click · 2-finger scroll)"
+            text = "Touchpad\n(1-finger move · tap click · 2-finger scroll)"
             gravity = Gravity.CENTER
             setTextColor(colDim)
             textSize = 12.5f
