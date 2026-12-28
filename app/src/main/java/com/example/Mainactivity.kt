@@ -263,7 +263,9 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             onPickFilesForPc = { deviceSendFilesLauncher.launch(arrayOf("*/*")) },
             onReturnToMenu = { showMenu() },
             onOpenUrlFromPc = { url, _ -> loadInput(url) },
-            onOpenPulseBeamHotspot = { openLocalDeviceTransferDialog() },
+            onOpenPulseBeamHotspot = {
+                startActivity(android.content.Intent(this, PulseBeamActivity::class.java))
+            },
             isPulseBeamActive = { pulseBeamRunning }
         )
     }

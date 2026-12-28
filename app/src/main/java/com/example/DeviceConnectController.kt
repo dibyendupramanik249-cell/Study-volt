@@ -267,6 +267,9 @@ class DeviceConnectController(
     }
 
     fun describeStatusShort(): String {
+        if (onOpenPulseBeamHotspot != null) {
+            return if (isPulseBeamActive()) "Hotspot On" else "PulseBeam"
+        }
         val paired = getPairedDevice()
         if (paired != null) return paired.name
         val ip = detectLocalWifiIpv4()
@@ -516,6 +519,10 @@ class DeviceConnectController(
     }
 
     fun showDeviceHub(fromMenu: Boolean = true) {
+        if (onOpenPulseBeamHotspot != null) {
+            onOpenPulseBeamHotspot.invoke()
+            return
+        }
         ensureLanServerStarted()
         val dp = activity.resources.displayMetrics.density
         val pal = currentPalette()
