@@ -14964,82 +14964,95 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
                             }
                         )
                         var remoteStarted = false
-                        try {
-                            val (remoteTcpPort, remoteUdpPort) = remoteCtrl.start(preferredTcpPort = 8766)
-                            remoteStarted = true
-                            val server = com.example.network.LocalTransferServer(
-                                context = this,
-                                storageHelper = com.example.data.FileStorageHelper(this),
-                                pin = pin,
-                                requirePin = pulseBeamRequirePin,
-                                verifyChecksums = pulseBeamVerifyChecksums,
-                                sharedFilesProvider = {
-                                    synchronized(pulseBeamSharedFiles) {
-                                        pulseBeamSharedFiles.filter { it.status == com.example.model.FileEntryStatus.READY }
+                        Thread {
+                            try {
+                                var resolvedIp = creds.ipAddress
+                                for (attempt in 0 until 12) {
+                                    val detected = com.example.network.LocalHotspotController.findHotspotIpv4Address()
+                                    if (detected != null) {
+                                        resolvedIp = detected
+                                        break
                                     }
-                                },
-                                onProgress = { progress ->
-                                    pulseBeamActiveProgress = progress
-                                    runOnUiThread {
-                                        val bar = pulseBeamProgressBar
-                                        val lbl = pulseBeamProgressLabel
-                                        if (progress == null) {
-                                            bar?.visibility = android.view.View.GONE
-                                            lbl?.visibility = android.view.View.GONE
-                                        } else {
-                                            bar?.visibility = android.view.View.VISIBLE
-                                            lbl?.visibility = android.view.View.VISIBLE
-                                            val pct = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
-                                            bar?.progress = pct
-                                            val spd = com.example.data.IntegrityUtils.formatSpeed(progress.speedBytesPerSec)
-                                            lbl?.text = "${progress.fileName} · $pct% ($spd)"
-                                        }
-                                    }
-                                },
-                                onFileReceived = { file ->
-                                    synchronized(pulseBeamReceivedFiles) {
-                                        pulseBeamReceivedFiles.add(0, file)
-                                    }
-                                    runOnUiThread {
-                                        refreshPulseBeamReceivedList()
-                                        Toast.makeText(this, "Received: ${file.name}", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onClientActivity = {
-                                    runOnUiThread { refreshPulseBeamRemoteStatus() }
-                                },
-                                remoteScriptProvider = {
-                                    com.example.remote.WindowsCompanionScript.buildCmdScript(
-                                        hostIp = creds.ipAddress,
-                                        tcpPort = remoteTcpPort,
-                                        udpPort = remoteUdpPort,
-                                        token = remoteToken,
-                                        e2eeKeyBase64 = android.util.Base64.encodeToString(
-                                            remoteCtrl.e2eeKey,
-                                            android.util.Base64.NO_WRAP
-                                        )
-                                    )
+                                    Thread.sleep(250)
                                 }
-                            )
-                            val port = server.start(preferredPort = 8765)
-                            pulseBeamRemote = remoteCtrl
-                            pulseBeamServer = server
-                            pulseBeamSsid = creds.ssid
-                            pulseBeamPassphrase = creds.passphrase
-                            pulseBeamPin = pin
-                            pulseBeamPortalUrl = "http://${creds.ipAddress}:$port"
-                            pulseBeamRunning = true
-                            runOnUiThread { openLocalDeviceTransferDialog() }
-                        } catch (e: Exception) {
-                            if (remoteStarted) {
-                                try { remoteCtrl.destroy() } catch (_: Exception) {}
+                                val (remoteTcpPort, remoteUdpPort) = remoteCtrl.start(preferredTcpPort = 8766)
+                                remoteStarted = true
+                                val server = com.example.network.LocalTransferServer(
+                                    context = this,
+                                    storageHelper = com.example.data.FileStorageHelper(this),
+                                    pin = pin,
+                                    requirePin = pulseBeamRequirePin,
+                                    verifyChecksums = pulseBeamVerifyChecksums,
+                                    sharedFilesProvider = {
+                                        synchronized(pulseBeamSharedFiles) {
+                                            pulseBeamSharedFiles.filter { it.status == com.example.model.FileEntryStatus.READY }
+                                        }
+                                    },
+                                    onProgress = { progress ->
+                                        pulseBeamActiveProgress = progress
+                                        runOnUiThread {
+                                            val bar = pulseBeamProgressBar
+                                            val lbl = pulseBeamProgressLabel
+                                            if (progress == null) {
+                                                bar?.visibility = android.view.View.GONE
+                                                lbl?.visibility = android.view.View.GONE
+                                            } else {
+                                                bar?.visibility = android.view.View.VISIBLE
+                                                lbl?.visibility = android.view.View.VISIBLE
+                                                val pct = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
+                                                bar?.progress = pct
+                                                val spd = com.example.data.IntegrityUtils.formatSpeed(progress.speedBytesPerSec)
+                                                lbl?.text = "${progress.fileName} · $pct% ($spd)"
+                                            }
+                                        }
+                                    },
+                                    onFileReceived = { file ->
+                                        synchronized(pulseBeamReceivedFiles) {
+                                            pulseBeamReceivedFiles.add(0, file)
+                                        }
+                                        runOnUiThread {
+                                            refreshPulseBeamReceivedList()
+                                            Toast.makeText(this, "Received: ${file.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onClientActivity = {
+                                        runOnUiThread { refreshPulseBeamRemoteStatus() }
+                                    },
+                                    remoteScriptProvider = {
+                                        com.example.remote.WindowsCompanionScript.buildCmdScript(
+                                            hostIp = resolvedIp,
+                                            tcpPort = remoteTcpPort,
+                                            udpPort = remoteUdpPort,
+                                            token = remoteToken,
+                                            e2eeKeyBase64 = android.util.Base64.encodeToString(
+                                                remoteCtrl.e2eeKey,
+                                                android.util.Base64.NO_WRAP
+                                            )
+                                        )
+                                    }
+                                )
+                                val port = server.start(preferredPort = 8765)
+                                runOnUiThread {
+                                    pulseBeamRemote = remoteCtrl
+                                    pulseBeamServer = server
+                                    pulseBeamSsid = creds.ssid
+                                    pulseBeamPassphrase = creds.passphrase
+                                    pulseBeamPin = pin
+                                    pulseBeamPortalUrl = "http://$resolvedIp:$port"
+                                    pulseBeamRunning = true
+                                    openLocalDeviceTransferDialog()
+                                }
+                            } catch (e: Exception) {
+                                if (remoteStarted) {
+                                    try { remoteCtrl.destroy() } catch (_: Exception) {}
+                                }
+                                try { hotspot.stop() } catch (_: Exception) {}
+                                if (pulseBeamHotspot === hotspot) pulseBeamHotspot = null
+                                runOnUiThread {
+                                    Toast.makeText(this, "Failed to start server: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
                             }
-                            try { hotspot.stop() } catch (_: Exception) {}
-                            if (pulseBeamHotspot === hotspot) pulseBeamHotspot = null
-                            runOnUiThread {
-                                Toast.makeText(this, "Failed to start server: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
+                        }.start()
                     }
                     is com.example.network.HotspotStartResult.Failed -> {
                         runOnUiThread {
