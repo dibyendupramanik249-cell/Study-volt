@@ -101,12 +101,25 @@ class TransferSessionManager private constructor(private val appContext: Context
 
     fun hasHotspotPermission(): Boolean = hotspotController.hasRequiredPermission()
 
+    fun hasActiveSession(): Boolean =
+        _hotspotStatus.value is HotspotStatus.Starting || _hotspotStatus.value is HotspotStatus.Active
+
     fun refreshDiagnostics() {
+        val active = _hotspotStatus.value as? HotspotStatus.Active
+        val detectedIp = if (active != null && !active.usingExistingHotspot) {
+            hotspotController.findCurrentHotspotIpv4(requireDedicatedOrNew = true)
+                ?: hotspotController.findCurrentHotspotIpv4(requireDedicatedOrNew = false)
+        } else {
+            hotspotController.findCurrentHotspotIpv4(requireDedicatedOrNew = false)
+        }
+        if (active != null && !active.usingExistingHotspot && !detectedIp.isNullOrBlank() && detectedIp != active.ipAddress) {
+            _hotspotStatus.value = active.copy(ipAddress = detectedIp)
+        }
         _diagnostics.value = ConnectionDiagnostics(
             hasWifiPermission = hotspotController.hasRequiredPermission(),
             isLocationServiceReady = hotspotController.isLocationEnabledIfRequired(),
             requiresLocationForHotspot = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
-            detectedHotspotIpv4 = LocalHotspotController.findHotspotIpv4Address()
+            detectedHotspotIpv4 = detectedIp
         )
     }
 
@@ -132,7 +145,10 @@ class TransferSessionManager private constructor(private val appContext: Context
                         scope.launch(Dispatchers.IO) {
                             try {
                                 val creds = result.credentials
-                                val stableIp = hotspotController.waitForStableHotspotIpv4(creds.ipAddress)
+                                val stableIp = hotspotController.waitForStableHotspotIpv4(
+                                    fallbackIp = creds.ipAddress,
+                                    usingExistingHotspot = creds.usingExistingHotspot
+                                )
                                 val pin = generatePin()
                                 val currentSettings = _settings.value
 
@@ -176,8 +192,9 @@ class TransferSessionManager private constructor(private val appContext: Context
                                     onClientActivity = { markActivity() },
                                     deviceName = label,
                                     remoteScriptProvider = {
+                                        val liveIp = (_hotspotStatus.value as? HotspotStatus.Active)?.ipAddress ?: stableIp
                                         WindowsCompanionScript.buildCmdScript(
-                                            hostIp = stableIp,
+                                            hostIp = liveIp,
                                             tcpPort = remoteTcpPort,
                                             udpPort = remoteUdpPort,
                                             token = remoteToken,
@@ -602,5 +619,7 @@ class TransferSessionManager private constructor(private val appContext: Context
                 instance ?: TransferSessionManager(context.applicationContext).also { instance = it }
             }
         }
+
+        fun isAnySessionActive(): Boolean = instance?.hasActiveSession() == true
     }
 }

@@ -37,6 +37,8 @@ class LocalHotspotController(private val context: Context) {
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    @Volatile private var baselineAddresses: Set<String> = emptySet()
+    @Volatile private var baselineRecorded: Boolean = false
 
     fun hasRequiredPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -119,6 +121,10 @@ class LocalHotspotController(private val context: Context) {
         }
 
         stop()
+        // Snapshot pre-existing STA Wi-Fi / LAN addresses so we never confuse wlan0
+        // with the newly created Local-Only Hotspot AP interface.
+        baselineAddresses = snapshotActiveIpv4Entries()
+        baselineRecorded = true
 
         try {
             manager.startLocalOnlyHotspot(
@@ -126,7 +132,9 @@ class LocalHotspotController(private val context: Context) {
                     override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                         reservation = res
                         val (ssid, passphrase) = extractCredentials(res)
-                        val ip = findHotspotIpv4Address() ?: "192.168.43.1"
+                        val ip = findCurrentHotspotIpv4(requireDedicatedOrNew = true)
+                            ?: findCurrentHotspotIpv4(requireDedicatedOrNew = false)
+                            ?: "192.168.43.1"
                         onResult(
                             HotspotStartResult.Started(
                                 HotspotCredentials(
@@ -141,11 +149,15 @@ class LocalHotspotController(private val context: Context) {
 
                     override fun onStopped() {
                         reservation = null
+                        baselineAddresses = emptySet()
+                        baselineRecorded = false
                         onStoppedUnexpectedly()
                     }
 
                     override fun onFailed(reason: Int) {
                         reservation = null
+                        baselineAddresses = emptySet()
+                        baselineRecorded = false
                         if (reason == ERROR_INCOMPATIBLE_MODE) {
                             val existingIp = findHotspotIpv4Address()
                             if (existingIp != null) {
@@ -174,6 +186,8 @@ class LocalHotspotController(private val context: Context) {
                 Handler(Looper.getMainLooper())
             )
         } catch (se: SecurityException) {
+            baselineAddresses = emptySet()
+            baselineRecorded = false
             onResult(
                 HotspotStartResult.Failed(
                     message = se.message ?: "Missing Wi-Fi permission for Local-Only Hotspot.",
@@ -181,17 +195,38 @@ class LocalHotspotController(private val context: Context) {
                 )
             )
         } catch (t: Throwable) {
+            baselineAddresses = emptySet()
+            baselineRecorded = false
             onResult(HotspotStartResult.Failed("Failed to start hotspot: ${t.message ?: "Unknown error"}"))
         }
     }
 
-    suspend fun waitForStableHotspotIpv4(fallbackIp: String): String {
-        repeat(12) {
-            val detected = findHotspotIpv4Address()
-            if (detected != null) return detected
+    suspend fun waitForStableHotspotIpv4(
+        fallbackIp: String,
+        usingExistingHotspot: Boolean = false
+    ): String {
+        if (usingExistingHotspot) {
+            repeat(6) {
+                val detected = findHotspotIpv4Address()
+                if (detected != null) return detected
+                delay(250)
+            }
+            return fallbackIp
+        }
+        repeat(16) {
+            val dedicated = findCurrentHotspotIpv4(requireDedicatedOrNew = true)
+            if (dedicated != null) return dedicated
             delay(250)
         }
-        return fallbackIp
+        return findCurrentHotspotIpv4(requireDedicatedOrNew = false) ?: fallbackIp
+    }
+
+    fun findCurrentHotspotIpv4(requireDedicatedOrNew: Boolean = false): String? {
+        return findHotspotIpv4Address(
+            baselineAddresses = baselineAddresses,
+            baselineRecorded = baselineRecorded,
+            requireDedicatedOrNew = requireDedicatedOrNew
+        )
     }
 
     fun stop() {
@@ -200,6 +235,8 @@ class LocalHotspotController(private val context: Context) {
         } catch (_: Throwable) {
         } finally {
             reservation = null
+            baselineAddresses = emptySet()
+            baselineRecorded = false
         }
     }
 
@@ -232,10 +269,58 @@ class LocalHotspotController(private val context: Context) {
     }
 
     companion object {
+        private fun isExcludedInterface(name: String): Boolean {
+            return name.startsWith("rmnet") ||
+                name.startsWith("r_rmnet") ||
+                name.startsWith("ccmni") ||
+                name.startsWith("pdp") ||
+                name.startsWith("wwan") ||
+                name.startsWith("tun") ||
+                name.startsWith("ppp") ||
+                name.startsWith("dummy") ||
+                name.startsWith("v4-") ||
+                name.startsWith("clat") ||
+                name.startsWith("sit") ||
+                name.startsWith("ip6tnl") ||
+                name.startsWith("epdg")
+        }
+
+        private fun snapshotActiveIpv4Entries(): Set<String> {
+            return try {
+                val out = HashSet<String>()
+                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                for (iface in interfaces) {
+                    if (!iface.isUp || iface.isLoopback) continue
+                    val name = iface.name.lowercase()
+                    if (isExcludedInterface(name)) continue
+                    for (addr in iface.inetAddresses.toList()) {
+                        if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                        val host = addr.hostAddress ?: continue
+                        if (host.startsWith("169.254.")) continue
+                        out.add("$name|$host")
+                    }
+                }
+                out
+            } catch (_: Throwable) {
+                emptySet()
+            }
+        }
+
         /**
-         * Strictly returns an IPv4 address on a local hotspot/AP interface (never IPv6).
+         * Strictly returns an IPv4 address on a local hotspot/AP interface (never IPv6 or APIPA).
          */
-        fun findHotspotIpv4Address(): String? {
+        fun findHotspotIpv4Address(): String? =
+            findHotspotIpv4Address(
+                baselineAddresses = emptySet(),
+                baselineRecorded = false,
+                requireDedicatedOrNew = false
+            )
+
+        fun findHotspotIpv4Address(
+            baselineAddresses: Set<String>,
+            baselineRecorded: Boolean,
+            requireDedicatedOrNew: Boolean
+        ): String? {
             return try {
                 val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 val candidates = mutableListOf<Pair<Int, String>>()
@@ -244,27 +329,30 @@ class LocalHotspotController(private val context: Context) {
                     if (!iface.isUp || iface.isLoopback) continue
                     val name = iface.name.lowercase()
                     // Never pick cellular, VPN, or virtual tunnel interfaces (e.g. 10.x.x.x mobile data IPs).
-                    if (
-                        name.startsWith("rmnet") ||
-                        name.startsWith("ccmni") ||
-                        name.startsWith("pdp") ||
-                        name.startsWith("wwan") ||
-                        name.startsWith("tun") ||
-                        name.startsWith("ppp") ||
-                        name.startsWith("dummy") ||
-                        name.startsWith("v4-")
-                    ) {
-                        continue
-                    }
+                    if (isExcludedInterface(name)) continue
+                    val isApName = name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap")
+                    val isSecondaryWlanOrP2p = (name.startsWith("wlan") && name != "wlan0") ||
+                        name.contains("p2p")
+
                     for (addr in iface.inetAddresses.toList()) {
                         if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                         val host = addr.hostAddress ?: continue
+                        if (host.startsWith("169.254.")) continue
+                        val isNew = baselineRecorded && "$name|$host" !in baselineAddresses
+                        val isKnownHotspotIp = host == "192.168.43.1" || host == "192.168.49.1"
+                        val isSiteLocal = addr.isSiteLocalAddress
+
                         val priority = when {
-                            name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 100
-                            host == "192.168.43.1" || host == "192.168.49.1" -> 95
-                            (name.contains("wlan") || name.contains("wifi") || name.contains("p2p")) && host.startsWith("192.168.") -> 80
-                            host.startsWith("192.168.") -> 70
-                            name.contains("wlan") || name.contains("wifi") || name.contains("p2p") -> 60
+                            isNew && (isApName || isSecondaryWlanOrP2p) && isSiteLocal -> 140
+                            isNew && isKnownHotspotIp -> 135
+                            isNew && isSiteLocal -> 130
+                            isApName && isSiteLocal -> 100
+                            isKnownHotspotIp -> 95
+                            isSecondaryWlanOrP2p && isSiteLocal -> 90
+                            requireDedicatedOrNew -> 0
+                            (name.contains("wlan") || name.contains("wifi")) && host.startsWith("192.168.") -> 60
+                            isSiteLocal && host.startsWith("192.168.") -> 55
+                            name.contains("wlan") || name.contains("wifi") -> 40
                             else -> 0
                         }
                         if (priority > 0) {

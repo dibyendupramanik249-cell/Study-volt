@@ -266,7 +266,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             onOpenPulseBeamHotspot = {
                 startActivity(android.content.Intent(this, PulseBeamActivity::class.java))
             },
-            isPulseBeamActive = { pulseBeamRunning }
+            isPulseBeamActive = { com.example.service.TransferSessionManager.isAnySessionActive() }
         )
     }
     private var musicPlaybackSpeed = 1.0f
@@ -1792,7 +1792,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         fun openLocalDeviceTransfer() {
             runOnUiThread {
                 if (!fromHomePage()) return@runOnUiThread
-                this@MainActivity.openLocalDeviceTransferDialog()
+                startActivity(android.content.Intent(this@MainActivity, PulseBeamActivity::class.java))
             }
         }
 
@@ -15389,7 +15389,10 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         }
         webView.destroy()
 
-        cleanDir(cacheDir)
+        val pulseBeamSessionActive = com.example.service.TransferSessionManager.isAnySessionActive()
+        if (!pulseBeamSessionActive) {
+            cleanDir(cacheDir)
+        }
         cleanDir(codeCacheDir)
         externalCacheDir?.let { cleanDir(it) }
 
@@ -15405,7 +15408,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             }
         } catch (_: Exception) {}
         super.onDestroy()
-        if (!UniversalDownloadService.hasActiveDownloads()) {
+        if (!UniversalDownloadService.hasActiveDownloads() && !pulseBeamSessionActive) {
             android.os.Process.killProcess(android.os.Process.myPid())
         }
     }
