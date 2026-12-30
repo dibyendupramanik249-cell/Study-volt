@@ -69,14 +69,8 @@ android {
         }
         debug {
             isDebuggable = true
-            // R8 + resource shrinking on debug too. Without this the CI debug APK
-            // ships all of gRPC/protobuf/Firebase AI unshrunk (~8 MB); with it ~3 MB.
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("debugConfig")
         }
     }

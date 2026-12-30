@@ -243,18 +243,32 @@ class LocalHotspotController(private val context: Context) {
                 for (iface in interfaces) {
                     if (!iface.isUp || iface.isLoopback) continue
                     val name = iface.name.lowercase()
+                    if (
+                        name.startsWith("rmnet") ||
+                        name.startsWith("ccmni") ||
+                        name.startsWith("pdp") ||
+                        name.startsWith("wwan") ||
+                        name.startsWith("tun") ||
+                        name.startsWith("ppp") ||
+                        name.startsWith("dummy") ||
+                        name.startsWith("v4-")
+                    ) {
+                        continue
+                    }
                     for (addr in iface.inetAddresses.toList()) {
                         if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                         val host = addr.hostAddress ?: continue
                         val priority = when {
-                            name.startsWith("ap") || name.startsWith("swlan") -> 100
-                            host == "192.168.43.1" -> 95
+                            name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 100
+                            host == "192.168.43.1" || host == "192.168.49.1" -> 95
                             name.contains("wlan") && host.startsWith("192.168.") -> 80
                             host.startsWith("192.168.") -> 70
                             addr.isSiteLocalAddress -> 50
-                            else -> 10
+                            else -> 0
                         }
-                        candidates.add(priority to host)
+                        if (priority > 0) {
+                            candidates.add(priority to host)
+                        }
                     }
                 }
                 candidates.maxByOrNull { it.first }?.second
