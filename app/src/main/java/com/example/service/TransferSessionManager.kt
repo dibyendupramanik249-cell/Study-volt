@@ -106,7 +106,7 @@ class TransferSessionManager private constructor(private val appContext: Context
             hasWifiPermission = hotspotController.hasRequiredPermission(),
             isLocationServiceReady = hotspotController.isLocationEnabledIfRequired(),
             requiresLocationForHotspot = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
-            detectedHotspotIpv4 = LocalHotspotController.findHotspotIpv4Address()
+            detectedHotspotIpv4 = hotspotController.currentHotspotIpv4()
         )
     }
 

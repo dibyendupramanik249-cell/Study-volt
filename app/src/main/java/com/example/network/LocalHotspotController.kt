@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -70,7 +71,7 @@ class LocalHotspotController(private val context: Context) {
         onStoppedUnexpectedly: () -> Unit
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            val existingIp = findHotspotIpv4Address()
+            val existingIp = currentHotspotIpv4()
             if (existingIp != null) {
                 onResult(
                     HotspotStartResult.Started(
@@ -126,7 +127,7 @@ class LocalHotspotController(private val context: Context) {
                     override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                         reservation = res
                         val (ssid, passphrase) = extractCredentials(res)
-                        val ip = findHotspotIpv4Address() ?: "192.168.43.1"
+                        val ip = currentHotspotIpv4() ?: "192.168.43.1"
                         onResult(
                             HotspotStartResult.Started(
                                 HotspotCredentials(
@@ -147,7 +148,7 @@ class LocalHotspotController(private val context: Context) {
                     override fun onFailed(reason: Int) {
                         reservation = null
                         if (reason == ERROR_INCOMPATIBLE_MODE) {
-                            val existingIp = findHotspotIpv4Address()
+                            val existingIp = currentHotspotIpv4()
                             if (existingIp != null) {
                                 onResult(
                                     HotspotStartResult.Started(
@@ -185,9 +186,29 @@ class LocalHotspotController(private val context: Context) {
         }
     }
 
+    /** The hotspot address only, never the phone's own Wi-Fi or mobile data address. */
+    fun currentHotspotIpv4(): String? = findHotspotIpv4Address(upstreamIpv4Addresses())
+
+    /**
+     * Addresses of networks the phone is a client of (home Wi-Fi, mobile data, VPN).
+     * A hotspot the phone itself hosts is not listed by ConnectivityManager.
+     */
+    @Suppress("DEPRECATION")
+    private fun upstreamIpv4Addresses(): Set<String> {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.allNetworks
+                .flatMap { cm.getLinkProperties(it)?.linkAddresses.orEmpty() }
+                .mapNotNull { (it.address as? Inet4Address)?.hostAddress }
+                .toSet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
     suspend fun waitForStableHotspotIpv4(fallbackIp: String): String {
         repeat(12) {
-            val detected = findHotspotIpv4Address()
+            val detected = currentHotspotIpv4()
             if (detected != null) return detected
             delay(250)
         }
@@ -235,7 +256,7 @@ class LocalHotspotController(private val context: Context) {
         /**
          * Strictly returns an IPv4 address on a local hotspot/AP interface (never IPv6).
          */
-        fun findHotspotIpv4Address(): String? {
+        fun findHotspotIpv4Address(exclude: Set<String> = emptySet()): String? {
             return try {
                 val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 val candidates = mutableListOf<Pair<Int, String>>()
@@ -258,6 +279,7 @@ class LocalHotspotController(private val context: Context) {
                     for (addr in iface.inetAddresses.toList()) {
                         if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                         val host = addr.hostAddress ?: continue
+                        if (host in exclude) continue
                         val priority = when {
                             name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 100
                             host == "192.168.43.1" || host == "192.168.49.1" -> 95
