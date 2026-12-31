@@ -165,6 +165,11 @@ fun RemoteScreen(
         onClearPcTypingSignal()
     }
 
+    LaunchedEffect(remoteState.focusedWindowHandle) {
+        typedPreview = ""
+        imeBuffer = TextFieldValue(KEYBOARD_SENTINEL, selection = TextRange(1))
+    }
+
     LaunchedEffect(remoteState.pcTypingFocusDetected, remoteState.autoKeyboardOnFocus) {
         if (remoteState.autoKeyboardOnFocus &&
             remoteState.pcTypingFocusDetected &&

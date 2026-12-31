@@ -321,7 +321,13 @@ class RemoteControlServer(
 
             "focus" -> {
                 val typing = obj.optBoolean("typing", false)
-                _state.update { it.copy(pcTypingFocusDetected = typing) }
+                val hwnd = obj.optLong("hwnd", 0L)
+                _state.update {
+                    it.copy(
+                        pcTypingFocusDetected = typing,
+                        focusedWindowHandle = hwnd
+                    )
+                }
             }
 
             "apps" -> {

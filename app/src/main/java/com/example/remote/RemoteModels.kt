@@ -27,6 +27,7 @@ data class RemoteSessionState(
     val pcScreenFrameJpeg: ByteArray? = null,
     val pcScreenFrameSeq: Long = 0L,
     val pcTypingFocusDetected: Boolean = false,
+    val focusedWindowHandle: Long = 0L,
     val lastSyncedClipboard: String = "",
     val lastStatusNote: String = "",
     val apps: List<RemoteAppShortcut> = defaultRemoteApps()

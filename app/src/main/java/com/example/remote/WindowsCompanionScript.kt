@@ -704,6 +704,7 @@ public static class PbScreenWindow {
                 } catch {}
 
                 ${'$'}lastCaretState = ${'$'}false
+                ${'$'}lastFocusHwnd = [long]0
                 ${'$'}lastSeq = -1
                 ${'$'}watch = [System.Diagnostics.Stopwatch]::StartNew()
                 ${'$'}lastCheckMs = 0L
