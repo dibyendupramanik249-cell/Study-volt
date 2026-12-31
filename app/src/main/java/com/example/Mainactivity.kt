@@ -264,12 +264,9 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             onReturnToMenu = { showMenu() },
             onOpenUrlFromPc = { url, _ -> loadInput(url) },
             onOpenPulseBeamHotspot = {
-                openPulseBeam()
+                startActivity(android.content.Intent(this, PulseBeamActivity::class.java))
             },
-            isPulseBeamActive = {
-                com.example.service.TransferSessionManager.getInstance(applicationContext)
-                    .hotspotStatus.value is com.example.model.HotspotStatus.Active
-            }
+            isPulseBeamActive = { pulseBeamRunning }
         )
     }
     private var musicPlaybackSpeed = 1.0f
@@ -1207,6 +1204,13 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         }
     }
 
+    private val pulseBeamSendFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            stagePulseBeamFiles(uris)
+        }
+    }
 
     private var pendingQrScanConsumer: ((String) -> Unit)? = null
     private var pendingQrScanPcOnly: Boolean = false
@@ -1788,7 +1792,7 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         fun openLocalDeviceTransfer() {
             runOnUiThread {
                 if (!fromHomePage()) return@runOnUiThread
-                this@MainActivity.openPulseBeam()
+                this@MainActivity.openLocalDeviceTransferDialog()
             }
         }
 
@@ -14587,13 +14591,737 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
         return false
     }
 
-    private fun openPulseBeam() {
-        startActivity(android.content.Intent(this, PulseBeamActivity::class.java))
+    private var pulseBeamHotspot: com.example.network.LocalHotspotController? = null
+    private var pulseBeamServer: com.example.network.LocalTransferServer? = null
+    private var pulseBeamRemote: com.example.remote.RemoteControlServer? = null
+    private var pulseBeamRunning: Boolean = false
+    private var pulseBeamPortalUrl: String = ""
+    private var pulseBeamPin: String = ""
+    private var pulseBeamSsid: String = ""
+    private var pulseBeamPassphrase: String = ""
+    private var pulseBeamRequirePin: Boolean = true
+    private var pulseBeamVerifyChecksums: Boolean = true
+    private val pulseBeamSharedFiles = mutableListOf<com.example.model.SharedFileItem>()
+    private val pulseBeamReceivedFiles = mutableListOf<com.example.model.ReceivedFileItem>()
+    @Volatile private var pulseBeamActiveProgress: com.example.model.ActiveTransferProgress? = null
+    private var pulseBeamProgressBar: android.widget.ProgressBar? = null
+    private var pulseBeamProgressLabel: TextView? = null
+    private var pulseBeamReceivedContainer: LinearLayout? = null
+    private var pulseBeamSharedLabel: TextView? = null
+    private var pulseBeamRemoteStatusLabel: TextView? = null
+
+    private fun stagePulseBeamFiles(uris: List<android.net.Uri>) {
+        val addedCount = uris.size
+        Toast.makeText(this, "Preparing $addedCount file(s) for PulseBeam...", Toast.LENGTH_SHORT).show()
+        Thread {
+            for (uri in uris) {
+                try {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {}
+                    var fileName = "shared_file_${System.currentTimeMillis()}"
+                    var fileSize = 0L
+                    contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                        null, null, null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (nameIdx >= 0) {
+                                val n = c.getString(nameIdx)
+                                if (!n.isNullOrBlank()) fileName = com.example.data.IntegrityUtils.sanitizeFileName(n)
+                            }
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileSize = c.getLong(sizeIdx)
+                        }
+                    }
+                    val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                    val id = java.util.UUID.randomUUID().toString()
+                    val hashingItem = com.example.model.SharedFileItem(
+                        id = id,
+                        uri = uri,
+                        name = fileName,
+                        sizeBytes = fileSize,
+                        mimeType = mime,
+                        sha256 = null,
+                        status = com.example.model.FileEntryStatus.HASHING
+                    )
+                    synchronized(pulseBeamSharedFiles) {
+                        pulseBeamSharedFiles.add(0, hashingItem)
+                    }
+                    runOnUiThread { refreshPulseBeamSharedLabel() }
+                    val sha = if (pulseBeamVerifyChecksums) {
+                        contentResolver.openInputStream(uri)?.use { ins ->
+                            com.example.data.IntegrityUtils.sha256Hex(ins)
+                        }
+                    } else null
+                    val readyItem = hashingItem.copy(
+                        sha256 = sha,
+                        status = com.example.model.FileEntryStatus.READY
+                    )
+                    synchronized(pulseBeamSharedFiles) {
+                        val idx = pulseBeamSharedFiles.indexOfFirst { it.id == id }
+                        if (idx >= 0) pulseBeamSharedFiles[idx] = readyItem
+                    }
+                    runOnUiThread { refreshPulseBeamSharedLabel() }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Could not stage file: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            runOnUiThread {
+                refreshPulseBeamSharedLabel()
+                Toast.makeText(this, "Files ready in PulseBeam portal", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun refreshPulseBeamSharedLabel() {
+        val lbl = pulseBeamSharedLabel ?: return
+        val (readyCount, hashingCount) = synchronized(pulseBeamSharedFiles) {
+            pulseBeamSharedFiles.count { it.status == com.example.model.FileEntryStatus.READY } to
+                pulseBeamSharedFiles.count { it.status == com.example.model.FileEntryStatus.HASHING }
+        }
+        lbl.text = if (hashingCount > 0) {
+            "Shared (Phone → PC): $readyCount ready, $hashingCount hashing..."
+        } else {
+            "Shared (Phone → PC): $readyCount file(s)"
+        }
+    }
+
+    private fun refreshPulseBeamReceivedList() {
+        val container = pulseBeamReceivedContainer ?: return
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val items = synchronized(pulseBeamReceivedFiles) { pulseBeamReceivedFiles.toList() }
+        if (items.isEmpty()) {
+            container.addView(TextView(this).apply {
+                setTextColor(colDim)
+                textSize = 12.5f
+                text = "No files received yet."
+            })
+            return
+        }
+        for (item in items.take(8)) {
+            val row = TextView(this).apply {
+                setTextColor(colText)
+                textSize = 12.5f
+                setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+                val badge = if (item.verified) "SHA-256 ✓" else "saved"
+                text = "• ${item.name}  (${com.example.data.IntegrityUtils.formatBytes(item.sizeBytes)} · $badge)"
+            }
+            container.addView(row)
+        }
+    }
+
+    private fun refreshPulseBeamRemoteStatus() {
+        val lbl = pulseBeamRemoteStatusLabel ?: return
+        val st = pulseBeamRemote?.state?.value
+        lbl.text = when (st?.status) {
+            com.example.remote.RemoteClientStatus.CONNECTED -> {
+                val rtt = st.rttLatencyMs?.let { " · ${it} ms" } ?: ""
+                "PC Remote: Connected (${st.pcName ?: st.pcHostAddress ?: "Windows"}$rtt)"
+            }
+            com.example.remote.RemoteClientStatus.WAITING_FOR_PC -> {
+                "PC Remote: Waiting for PulseBeam-Remote.cmd..."
+            }
+            else -> {
+                "PC Remote: Idle"
+            }
+        }
+    }
+
+    private fun openLocalDeviceTransferDialog() {
+        val dp = resources.displayMetrics.density
+        val scroll = android.widget.ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (10 * dp).toInt())
+        }
+        scroll.addView(box)
+
+        if (!pulseBeamRunning) {
+            box.addView(TextView(this).apply {
+                setTextColor(colText)
+                textSize = 13.5f
+                text = "Private Local-Only Hotspot with X25519 + ChaCha20-Poly1305 encryption. Send/receive files and download PulseBeam-Remote.cmd directly from your PC browser—no internet or cloud."
+            })
+            val pinCheck = android.widget.CheckBox(this).apply {
+                text = "Require 6-digit PIN"
+                setTextColor(colText)
+                isChecked = pulseBeamRequirePin
+                setPadding(0, (10 * dp).toInt(), 0, 0)
+                setOnCheckedChangeListener { _, isChecked -> pulseBeamRequirePin = isChecked }
+            }
+            val shaCheck = android.widget.CheckBox(this).apply {
+                text = "Verify SHA-256 checksums"
+                setTextColor(colText)
+                isChecked = pulseBeamVerifyChecksums
+                setOnCheckedChangeListener { _, isChecked -> pulseBeamVerifyChecksums = isChecked }
+            }
+            box.addView(pinCheck)
+            box.addView(shaCheck)
+            val preShareBtn = android.widget.Button(this).apply {
+                text = "Stage Files (Phone → PC)"
+                isAllCaps = false
+                setOnClickListener { pulseBeamSendFilesLauncher.launch(arrayOf("*/*")) }
+            }
+            box.addView(preShareBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (10 * dp).toInt() })
+            val sharedLbl = TextView(this).apply {
+                setTextColor(colDim)
+                textSize = 12.5f
+                setPadding(0, (4 * dp).toInt(), 0, 0)
+            }
+            pulseBeamSharedLabel = sharedLbl
+            box.addView(sharedLbl)
+            refreshPulseBeamSharedLabel()
+
+            val builder = AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Direct Hotspot (PulseBeam)")
+                .setView(scroll)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Start Hotspot") { _, _ ->
+                    startPulseBeamSession()
+                }
+            showStyledDialog(builder)
+            return
+        }
+
+        // ACTIVE SESSION HUB
+        val cmdUrl = if (pulseBeamPortalUrl.isNotEmpty()) "$pulseBeamPortalUrl/remote/PulseBeam-Remote.cmd" else "/remote/PulseBeam-Remote.cmd"
+        val quickUrl = if (pulseBeamPin.isNotEmpty()) "$pulseBeamPortalUrl/?pin=$pulseBeamPin" else pulseBeamPortalUrl
+        box.addView(TextView(this).apply {
+            setTextColor(colText)
+            textSize = 13f
+            text = "SSID: $pulseBeamSsid\nPassword: $pulseBeamPassphrase\nPortal: $pulseBeamPortalUrl\nPIN: $pulseBeamPin\nCompanion: $cmdUrl"
+        })
+
+        val remoteLbl = TextView(this).apply {
+            setTextColor(colAccent)
+            textSize = 12.5f
+            setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        pulseBeamRemoteStatusLabel = remoteLbl
+        box.addView(remoteLbl)
+        refreshPulseBeamRemoteStatus()
+
+        // QR viewer with Wi-Fi / Portal Quick-Link toggle
+        val qrView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        var showingWifiQr = true
+        fun renderQr() {
+            try {
+                val payload = if (showingWifiQr) {
+                    com.example.qr.QrPayloadHelper.buildWifiQrString(pulseBeamSsid, pulseBeamPassphrase)
+                } else {
+                    quickUrl
+                }
+                qrView.setImageBitmap(com.example.qr.QrPayloadHelper.generateQrBitmap(payload, 512))
+            } catch (_: Exception) {}
+        }
+        renderQr()
+        box.addView(qrView, LinearLayout.LayoutParams((190 * dp).toInt(), (190 * dp).toInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        val qrToggleBtn = android.widget.Button(this).apply {
+            text = "Show Quick-Link Portal QR"
+            isAllCaps = false
+            setOnClickListener {
+                showingWifiQr = !showingWifiQr
+                text = if (showingWifiQr) "Show Quick-Link Portal QR" else "Show Wi-Fi Join QR"
+                renderQr()
+            }
+        }
+        box.addView(qrToggleBtn)
+
+        // File Sharing (Phone -> PC)
+        val shareRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+        shareRow.addView(android.widget.Button(this).apply {
+            text = "Share Files"
+            isAllCaps = false
+            setOnClickListener { pulseBeamSendFilesLauncher.launch(arrayOf("*/*")) }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        shareRow.addView(android.widget.Button(this).apply {
+            text = "Clear Shared"
+            isAllCaps = false
+            setOnClickListener {
+                synchronized(pulseBeamSharedFiles) { pulseBeamSharedFiles.clear() }
+                refreshPulseBeamSharedLabel()
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(shareRow)
+
+        val sharedLbl = TextView(this).apply {
+            setTextColor(colDim)
+            textSize = 12.5f
+            setPadding(0, (2 * dp).toInt(), 0, (4 * dp).toInt())
+        }
+        pulseBeamSharedLabel = sharedLbl
+        box.addView(sharedLbl)
+        refreshPulseBeamSharedLabel()
+
+        // Remote PC Trackpad & Controls launcher
+        val remoteBtn = android.widget.Button(this).apply {
+            text = "Open PC Trackpad & Remote Control"
+            isAllCaps = false
+            setOnClickListener { openPulseBeamRemoteDialog() }
+        }
+        box.addView(remoteBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (6 * dp).toInt() })
+
+        // Live Transfer Progress
+        val progBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = android.view.View.GONE
+        }
+        val progLbl = TextView(this).apply {
+            setTextColor(colDim)
+            textSize = 12f
+            visibility = android.view.View.GONE
+        }
+        pulseBeamProgressBar = progBar
+        pulseBeamProgressLabel = progLbl
+        box.addView(progBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (8 * dp).toInt() })
+        box.addView(progLbl)
+
+        // Received Files List
+        box.addView(TextView(this).apply {
+            setTextColor(colText)
+            textSize = 13f
+            setPadding(0, (8 * dp).toInt(), 0, (2 * dp).toInt())
+            text = "Received Files"
+        })
+        val recvContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        pulseBeamReceivedContainer = recvContainer
+        box.addView(recvContainer)
+        refreshPulseBeamReceivedList()
+
+        val builder = AlertDialog.Builder(this, dialogTheme())
+            .setTitle("PulseBeam Hotspot Ready")
+            .setView(scroll)
+            .setPositiveButton("Stop Hotspot") { _, _ ->
+                stopPulseBeamSession()
+                Toast.makeText(this, "Local hotspot stopped", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Hide", null)
+        showStyledDialog(builder)
+    }
+
+    private fun startPulseBeamSession() {
+        val hotspot = pulseBeamHotspot ?: com.example.network.LocalHotspotController(this).also {
+            pulseBeamHotspot = it
+        }
+        if (!hotspot.hasRequiredPermission()) {
+            val perm = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                android.Manifest.permission.NEARBY_WIFI_DEVICES
+            } else {
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            }
+            requestPermissions(arrayOf(perm), 4109)
+            Toast.makeText(this, "Grant Wi-Fi/Location permission, then tap Start again", Toast.LENGTH_LONG).show()
+            return
+        }
+        hotspot.start(
+            onResult = { result ->
+                when (result) {
+                    is com.example.network.HotspotStartResult.Started -> {
+                        val creds = result.credentials
+                        val pin = (100000..999999).random().toString()
+                        val tokenBytes = ByteArray(24)
+                        java.security.SecureRandom().nextBytes(tokenBytes)
+                        val remoteToken = android.util.Base64.encodeToString(
+                            tokenBytes,
+                            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                        )
+                        val remoteCtrl = com.example.remote.RemoteControlServer(
+                            authToken = remoteToken,
+                            onClipboardFromPc = { pcText ->
+                                runOnUiThread {
+                                    val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("PulseBeam", pcText))
+                                    refreshPulseBeamRemoteStatus()
+                                }
+                            },
+                            onClientActivity = {
+                                runOnUiThread { refreshPulseBeamRemoteStatus() }
+                            }
+                        )
+                        var remoteStarted = false
+                        Thread {
+                            try {
+                                var resolvedIp = creds.ipAddress
+                                for (attempt in 0 until 12) {
+                                    val detected = com.example.network.LocalHotspotController.findHotspotIpv4Address()
+                                    if (detected != null) {
+                                        resolvedIp = detected
+                                        break
+                                    }
+                                    Thread.sleep(250)
+                                }
+                                val (remoteTcpPort, remoteUdpPort) = remoteCtrl.start(preferredTcpPort = 8766)
+                                remoteStarted = true
+                                val server = com.example.network.LocalTransferServer(
+                                    context = this,
+                                    storageHelper = com.example.data.FileStorageHelper(this),
+                                    pin = pin,
+                                    requirePin = pulseBeamRequirePin,
+                                    verifyChecksums = pulseBeamVerifyChecksums,
+                                    sharedFilesProvider = {
+                                        synchronized(pulseBeamSharedFiles) {
+                                            pulseBeamSharedFiles.filter { it.status == com.example.model.FileEntryStatus.READY }
+                                        }
+                                    },
+                                    onProgress = { progress ->
+                                        pulseBeamActiveProgress = progress
+                                        runOnUiThread {
+                                            val bar = pulseBeamProgressBar
+                                            val lbl = pulseBeamProgressLabel
+                                            if (progress == null) {
+                                                bar?.visibility = android.view.View.GONE
+                                                lbl?.visibility = android.view.View.GONE
+                                            } else {
+                                                bar?.visibility = android.view.View.VISIBLE
+                                                lbl?.visibility = android.view.View.VISIBLE
+                                                val pct = (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
+                                                bar?.progress = pct
+                                                val spd = com.example.data.IntegrityUtils.formatSpeed(progress.speedBytesPerSec)
+                                                lbl?.text = "${progress.fileName} · $pct% ($spd)"
+                                            }
+                                        }
+                                    },
+                                    onFileReceived = { file ->
+                                        synchronized(pulseBeamReceivedFiles) {
+                                            pulseBeamReceivedFiles.add(0, file)
+                                        }
+                                        runOnUiThread {
+                                            refreshPulseBeamReceivedList()
+                                            Toast.makeText(this, "Received: ${file.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onClientActivity = {
+                                        runOnUiThread { refreshPulseBeamRemoteStatus() }
+                                    },
+                                    remoteScriptProvider = {
+                                        com.example.remote.WindowsCompanionScript.buildCmdScript(
+                                            hostIp = resolvedIp,
+                                            tcpPort = remoteTcpPort,
+                                            udpPort = remoteUdpPort,
+                                            token = remoteToken,
+                                            e2eeKeyBase64 = android.util.Base64.encodeToString(
+                                                remoteCtrl.e2eeKey,
+                                                android.util.Base64.NO_WRAP
+                                            )
+                                        )
+                                    }
+                                )
+                                val port = server.start(preferredPort = 8765)
+                                runOnUiThread {
+                                    pulseBeamRemote = remoteCtrl
+                                    pulseBeamServer = server
+                                    pulseBeamSsid = creds.ssid
+                                    pulseBeamPassphrase = creds.passphrase
+                                    pulseBeamPin = pin
+                                    pulseBeamPortalUrl = "http://$resolvedIp:$port"
+                                    pulseBeamRunning = true
+                                    openLocalDeviceTransferDialog()
+                                }
+                            } catch (e: Exception) {
+                                if (remoteStarted) {
+                                    try { remoteCtrl.destroy() } catch (_: Exception) {}
+                                }
+                                try { hotspot.stop() } catch (_: Exception) {}
+                                if (pulseBeamHotspot === hotspot) pulseBeamHotspot = null
+                                runOnUiThread {
+                                    Toast.makeText(this, "Failed to start server: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }.start()
+                    }
+                    is com.example.network.HotspotStartResult.Failed -> {
+                        runOnUiThread {
+                            Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            },
+            onStoppedUnexpectedly = {
+                runOnUiThread { stopPulseBeamSession() }
+            }
+        )
+    }
+
+    private fun openPulseBeamRemoteDialog() {
+        val remoteCtrl = pulseBeamRemote
+        if (remoteCtrl == null) {
+            Toast.makeText(this, "Start the PulseBeam hotspot first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dp = resources.displayMetrics.density
+        val scroll = android.widget.ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+        }
+        scroll.addView(box)
+
+        val statusTv = TextView(this).apply {
+            setTextColor(colAccent)
+            textSize = 12.5f
+            setPadding(0, 0, 0, (6 * dp).toInt())
+        }
+        pulseBeamRemoteStatusLabel = statusTv
+        box.addView(statusTv)
+        refreshPulseBeamRemoteStatus()
+
+        // Velocity-accelerated Touch Trackpad (1-finger move, tap=click, 2-finger scroll)
+        val motionEngine = com.example.remote.PointerMotionEngine()
+        var lastX = 0f
+        var lastY = 0f
+        var lastTs = 0L
+        var downTs = 0L
+        var movedDist = 0f
+        var lastTwoFingerY = 0f
+        var isScrolling = false
+
+        val trackpad = TextView(this).apply {
+            text = "Touchpad\n(1-finger move · tap click · 2-finger scroll)"
+            gravity = Gravity.CENTER
+            setTextColor(colDim)
+            textSize = 12.5f
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.argb(32, 128, 128, 128))
+                cornerRadius = 14f * dp
+                setStroke((1 * dp).toInt(), android.graphics.Color.argb(90, 128, 128, 128))
+            }
+            setOnTouchListener { v, ev ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                when (ev.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        motionEngine.reset()
+                        lastX = ev.x
+                        lastY = ev.y
+                        lastTs = ev.eventTime
+                        downTs = ev.eventTime
+                        movedDist = 0f
+                        isScrolling = false
+                    }
+                    android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                        if (ev.pointerCount >= 2) {
+                            isScrolling = true
+                            lastTwoFingerY = (ev.getY(0) + ev.getY(1)) * 0.5f
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (ev.pointerCount >= 2 && isScrolling) {
+                            val avgY = (ev.getY(0) + ev.getY(1)) * 0.5f
+                            val dy = avgY - lastTwoFingerY
+                            lastTwoFingerY = avgY
+                            val wheel = (dy * 4f).toInt()
+                            if (wheel != 0) remoteCtrl.sendScroll(wheel)
+                        } else if (!isScrolling) {
+                            val dx = ev.x - lastX
+                            val dy = ev.y - lastY
+                            val dt = (ev.eventTime - lastTs).coerceAtLeast(4L)
+                            lastX = ev.x
+                            lastY = ev.y
+                            lastTs = ev.eventTime
+                            movedDist += kotlin.math.hypot(dx, dy)
+                            val st = remoteCtrl.state.value
+                            val delta = motionEngine.processDelta(dx, dy, dt, st.sensitivity, st.rttLatencyMs)
+                            if (delta.dx != 0 || delta.dy != 0) remoteCtrl.sendMouseMove(delta.dx, delta.dy)
+                        }
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (!isScrolling && movedDist < 12f * dp && (ev.eventTime - downTs) < 250L) {
+                            remoteCtrl.sendClick("left", "click")
+                        }
+                        isScrolling = false
+                    }
+                }
+                true
+            }
+        }
+        box.addView(trackpad, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            (190 * dp).toInt()
+        ))
+
+        // Left / Right click row
+        val clickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (8 * dp).toInt(), 0, 0)
+        }
+        clickRow.addView(android.widget.Button(this).apply {
+            text = "Left Click"
+            isAllCaps = false
+            setOnClickListener { remoteCtrl.sendClick("left", "click") }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        clickRow.addView(android.widget.Button(this).apply {
+            text = "Right Click"
+            isAllCaps = false
+            setOnClickListener { remoteCtrl.sendClick("right", "click") }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(clickRow)
+
+        // Type & Send Text row
+        val typeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+        val textInput = EditText(this).apply {
+            hint = "Type text to send to PC"
+            setTextColor(colText)
+            setHintTextColor(colDim)
+            isSingleLine = true
+        }
+        typeRow.addView(textInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        typeRow.addView(android.widget.Button(this).apply {
+            text = "Send"
+            isAllCaps = false
+            setOnClickListener {
+                val txt = textInput.text?.toString().orEmpty()
+                if (txt.isNotEmpty()) {
+                    remoteCtrl.sendUnicodeText(txt)
+                    textInput.setText("")
+                }
+            }
+        })
+        box.addView(typeRow)
+
+        // Key shortcuts row
+        val keysRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+        val keyDefs = listOf(
+            Triple("Enter", 0x0D, emptyList<String>()),
+            Triple("Bksp", 0x08, emptyList()),
+            Triple("Tab", 0x09, emptyList()),
+            Triple("Esc", 0x1B, emptyList()),
+            Triple("Ctrl+C", 0x43, listOf("ctrl")),
+            Triple("Ctrl+V", 0x56, listOf("ctrl"))
+        )
+        for ((label, vk, mods) in keyDefs) {
+            keysRow.addView(android.widget.Button(this).apply {
+                text = label
+                textSize = 10.5f
+                isAllCaps = false
+                setPadding(2, 0, 2, 0)
+                setOnClickListener { remoteCtrl.sendVirtualKey(vk, mods) }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(keysRow)
+
+        // System actions row
+        val sysRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+        sysRow.addView(android.widget.Button(this).apply {
+            text = "Lock PC"
+            isAllCaps = false
+            setOnClickListener { remoteCtrl.lockPc() }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (4 * dp).toInt() })
+        sysRow.addView(android.widget.Button(this).apply {
+            text = "Start"
+            isAllCaps = false
+            setOnClickListener { remoteCtrl.openStartMenu() }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (4 * dp).toInt() })
+        sysRow.addView(android.widget.Button(this).apply {
+            text = "Send Clip"
+            isAllCaps = false
+            setOnClickListener {
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                if (clip.isNotEmpty()) {
+                    remoteCtrl.sendClipboardToPc(clip)
+                    Toast.makeText(this@MainActivity, "Sent clipboard to PC", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(sysRow)
+
+        // Quick Launch PC Apps (matches standalone RemoteAppShortcut list)
+        box.addView(TextView(this).apply {
+            setTextColor(colText)
+            textSize = 12.5f
+            setPadding(0, (8 * dp).toInt(), 0, (4 * dp).toInt())
+            text = "Launch PC Apps"
+        })
+        val apps = com.example.remote.defaultRemoteApps()
+        var i = 0
+        while (i < apps.size) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (j in 0 until 4) {
+                val app = apps.getOrNull(i + j)
+                if (app != null) {
+                    row.addView(android.widget.Button(this).apply {
+                        text = app.label
+                        textSize = 10.5f
+                        isAllCaps = false
+                        setPadding(2, 0, 2, 0)
+                        setOnClickListener {
+                            remoteCtrl.launchApp(app)
+                            Toast.makeText(this@MainActivity, "Launching ${app.label}", Toast.LENGTH_SHORT).show()
+                        }
+                    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                }
+            }
+            box.addView(row)
+            i += 4
+        }
+
+        showStyledDialog(
+            AlertDialog.Builder(this, dialogTheme())
+                .setTitle("PulseBeam Remote Control")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+        )
+    }
+
+    private fun stopPulseBeamSession() {
+        pulseBeamRunning = false
+        pulseBeamPortalUrl = ""
+        pulseBeamPin = ""
+        pulseBeamSsid = ""
+        pulseBeamPassphrase = ""
+        pulseBeamActiveProgress = null
+        pulseBeamProgressBar = null
+        pulseBeamProgressLabel = null
+        pulseBeamReceivedContainer = null
+        pulseBeamSharedLabel = null
+        pulseBeamRemoteStatusLabel = null
+        try { pulseBeamServer?.stop() } catch (_: Exception) {}
+        pulseBeamServer = null
+        try { pulseBeamRemote?.destroy() } catch (_: Exception) {}
+        pulseBeamRemote = null
+        try { pulseBeamHotspot?.stop() } catch (_: Exception) {}
+        pulseBeamHotspot = null
     }
 
     override fun onDestroy() {
         try { dismissThreeDotMenu(immediate = true) } catch (_: Exception) {}
         try { deviceConnectController.shutdown() } catch (_: Exception) {}
+        try { stopPulseBeamSession() } catch (_: Exception) {}
         try { musicSleepTimer.cancel() } catch (_: Exception) {}
         if (!isFinishing) {
             // The SYSTEM destroyed us (memory, config change, picker round-trip).

@@ -76,6 +76,12 @@ class HotspotTransferService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        TransferSessionManager.getInstance(applicationContext).stopSession()
+        stopForegroundCompat()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         stopForegroundCompat()
         super.onDestroy()
