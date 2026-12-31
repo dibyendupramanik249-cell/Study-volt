@@ -364,6 +364,13 @@ public static class PbInput {
         if (!GetGUIThreadInfo(0, ref info)) return false;
         return info.hwndCaret != IntPtr.Zero || (info.flags & 0x0001) != 0;
     }
+
+    public static long GetFocusedHandle() {
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(0, ref info)) return 0;
+        return info.hwndFocus.ToInt64();
+    }
 }
 
 public static class PbScreenWindow {
@@ -871,9 +878,11 @@ public static class PbScreenWindow {
 
                         try {
                             ${'$'}caretNow = [PbInput]::IsTypingFocused()
-                            if (${'$'}caretNow -ne ${'$'}lastCaretState) {
+                            ${'$'}focusHwnd = [PbInput]::GetFocusedHandle()
+                            if (${'$'}caretNow -ne ${'$'}lastCaretState -or (${'$'}focusHwnd -ne ${'$'}lastFocusHwnd)) {
                                 ${'$'}lastCaretState = ${'$'}caretNow
-                                if (-not (Write-EncryptedJson ${'$'}writer @{ t = "focus"; typing = ${'$'}caretNow })) {
+                                ${'$'}lastFocusHwnd = ${'$'}focusHwnd
+                                if (-not (Write-EncryptedJson ${'$'}writer @{ t = "focus"; typing = ${'$'}caretNow; hwnd = ${'$'}focusHwnd })) {
                                     ${'$'}shouldReconnect = ${'$'}true
                                     break
                                 }

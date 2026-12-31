@@ -92,6 +92,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -159,6 +160,7 @@ fun RemoteScreen(
 
     val closeAndroidKeyboard = {
         keyboardActive = false
+        typedPreview = ""
         keyboardController?.hide()
         onClearPcTypingSignal()
     }
@@ -168,6 +170,7 @@ fun RemoteScreen(
             remoteState.pcTypingFocusDetected &&
             remoteState.status == RemoteClientStatus.CONNECTED
         ) {
+            typedPreview = ""
             keyboardActive = true
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
@@ -660,7 +663,10 @@ fun RemoteScreen(
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                         keyboardActions = KeyboardActions(
-                                            onSend = { onSendKey(0x0D, emptyList()) }
+                                            onSend = {
+                                                onSendKey(0x0D, emptyList())
+                                                typedPreview = ""
+                                            }
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -670,7 +676,10 @@ fun RemoteScreen(
                                 }
 
                                 IconButton(
-                                    onClick = { onSendKey(0x0D, emptyList()) },
+                                    onClick = {
+                                        onSendKey(0x0D, emptyList())
+                                        typedPreview = ""
+                                    },
                                     modifier = Modifier.testTag("keyboard_enter_button")
                                 ) {
                                     Icon(
@@ -823,12 +832,40 @@ fun RemoteScreen(
                         }
                     }
                     if (remoteState.dynamicScreenSync && pcBitmap != null) {
+                        var liveViewFullscreen by remember { mutableStateOf(false) }
+                        var liveViewZoom by remember { mutableStateOf(1f) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = liveViewFullscreen,
+                                onClick = { liveViewFullscreen = !liveViewFullscreen },
+                                label = { Text(if (liveViewFullscreen) "9:16 / Tall" else "Default") }
+                            )
+                            AssistChip(
+                                onClick = { liveViewZoom = (liveViewZoom - 0.5f).coerceAtLeast(1f) },
+                                label = { Text("−") }
+                            )
+                            Text(
+                                text = "${(liveViewZoom * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            AssistChip(
+                                onClick = { liveViewZoom = (liveViewZoom + 0.5f).coerceAtMost(4f) },
+                                label = { Text("+") }
+                            )
+                            if (liveViewZoom > 1f) {
+                                TextButton(onClick = { liveViewZoom = 1f }) { Text("Reset") }
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(200.dp)
+                                .height(if (liveViewFullscreen) 460.dp else 200.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .testTag("dynamic_pc_live_view")
                                 .remotePointerSurface(
@@ -845,7 +882,12 @@ fun RemoteScreen(
                                 bitmap = pcBitmap,
                                 contentDescription = "Live PC Screen Sync",
                                 contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = liveViewZoom
+                                        scaleY = liveViewZoom
+                                    }
                             )
                         }
                     }
@@ -1191,6 +1233,8 @@ private fun Modifier.remotePointerSurface(
             var twoFingerScrollAccumY = 0f
             var twoFingerScrollAccumX = 0f
             var selectionDragging = false
+            // Standard laptop gesture: double-tap-and-hold to drag files or select text smoothly.
+            val doubleTapHoldCandidate = (downTime - lastTapUpMs) in 1L..320L
 
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1207,7 +1251,7 @@ private fun Modifier.remotePointerSurface(
                     val delta = change.positionChange()
                     val dist = hypot(delta.x, delta.y)
                     totalMove += dist
-                    if (currentSelectText && !currentDragLock && !selectionDragging && totalMove > 6f) {
+                    if ((currentSelectText || doubleTapHoldCandidate) && !currentDragLock && !selectionDragging && totalMove > 6f) {
                         selectionDragging = true
                         currentClick("left", "down")
                     }

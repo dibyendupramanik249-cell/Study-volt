@@ -266,7 +266,9 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             onOpenPulseBeamHotspot = {
                 startActivity(android.content.Intent(this, PulseBeamActivity::class.java))
             },
-            isPulseBeamActive = { pulseBeamRunning }
+            isPulseBeamActive = {
+                com.example.service.TransferSessionManager.getInstance(this).hotspotStatus.value is com.example.model.HotspotStatus.Active
+            }
         )
     }
     private var musicPlaybackSpeed = 1.0f
