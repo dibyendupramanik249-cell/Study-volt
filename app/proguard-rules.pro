@@ -38,3 +38,25 @@
 # Preserve app classes and services
 -keep class com.example.** { *; }
 
+# Preserve Firebase, App Check, and ComponentDiscovery registrars
+-keep class com.google.firebase.** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+-keep class androidx.startup.** { *; }
+-keep class * implements androidx.startup.Initializer { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
+
+# Preserve Kotlin coroutines ServiceLoader providers
+-keep class kotlinx.coroutines.** { *; }
+
+# Preserve AndroidX WebKit / Chromium support boundary interfaces
+-keep class androidx.webkit.** { *; }
+-keep class org.chromium.support_lib_boundary.** { *; }
+
+# Preserve Biometric & Lottie internals
+-keep class androidx.biometric.** { *; }
+-keep class com.airbnb.lottie.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
+-dontwarn com.airbnb.lottie.**
+-dontwarn org.slf4j.**
+-dontwarn io.ktor.**

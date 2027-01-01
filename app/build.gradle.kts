@@ -69,13 +69,8 @@ android {
         }
         debug {
             isDebuggable = true
-            // Re-enabled R8 + resource shrinking (earlier timeout was missing ACCESS_LOCAL_NETWORK on API 37).
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("debugConfig")
         }
     }

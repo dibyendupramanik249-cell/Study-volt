@@ -296,19 +296,22 @@ object WeatherAlertManager {
     }
 
     fun syncBackgroundSchedule(context: Context, prefs: SharedPreferences) {
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
-        if (!isAlertsEnabled(prefs)) {
-            scheduler.cancel(JOB_ID)
-            return
-        }
-        val existing = scheduler.allPendingJobs.any { it.id == JOB_ID }
-        if (existing) return
+        try {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+            if (!isAlertsEnabled(prefs)) {
+                scheduler.cancel(JOB_ID)
+                return
+            }
+            val existing = scheduler.allPendingJobs.any { it.id == JOB_ID }
+            if (existing) return
 
-        val component = ComponentName(context, WeatherAlertJobService::class.java)
-        val job = JobInfo.Builder(JOB_ID, component)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPeriodic(15 * 60 * 1000L)
-            .build()
-        scheduler.schedule(job)
+            val component = ComponentName(context, WeatherAlertJobService::class.java)
+            val job = JobInfo.Builder(JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(15 * 60 * 1000L)
+                .build()
+            scheduler.schedule(job)
+        } catch (_: Exception) {
+        }
     }
 }

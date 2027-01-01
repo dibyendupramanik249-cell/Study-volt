@@ -6211,12 +6211,17 @@ class MainActivity : FragmentActivity(), ComponentCallbacks2 {
             }
         }
         networkCallback = callback
-        cm.registerNetworkCallback(
-            NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build(),
-            callback
-        )
+        try {
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                callback
+            )
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "Failed to register network callback", e)
+            networkCallback = null
+        }
     }
 
     private fun executeDownload(task: DownloadTask) {

@@ -26,7 +26,9 @@ class BrowserApp : Application() {
     override fun onCreate() {
         super.onCreate()
         rotateSessionToken()
-        UniversalDownloadService.resetForNewSession(this)
+        try {
+            UniversalDownloadService.resetForNewSession(this)
+        } catch (_: Exception) {}
         try {
             // Clean up any previously corrupted HTTP Cache directory injected by prior runs
             val badSubdir = File(cacheDir, "WebView/Default/HTTP Cache/Code Cache")

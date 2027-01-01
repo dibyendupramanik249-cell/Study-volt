@@ -33,8 +33,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             return
         }
         installAppCheckForApp(context, defaultApp, intent)
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    } catch (t: Throwable) {
+        Log.e(TAG, "Failed to initialize Firebase App Check", t)
     }
 }
 
@@ -95,8 +95,8 @@ fun installAppCheckForApp(context: Context, targetApp: FirebaseApp, intent: Inte
                 Log.e(TAG, "recaptcha_site_key string resource not found in package.")
             }
         }
-    } catch (e: Exception) {
+    } catch (t: Throwable) {
         appCheckInstalledApps.remove(targetApp.name)
-        Log.e(TAG, "Failed to install App Check on '${targetApp.name}'", e)
+        Log.e(TAG, "Failed to install App Check on '${targetApp.name}'", t)
     }
 }
