@@ -27,6 +27,8 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -39,6 +41,7 @@ class RemoteControlServer(
 
     companion object {
         private const val E2EE_PREFIX = "E1:"
+        private const val MOVE_BATCH_INTERVAL_MS = 10L // ~100 Hz smooth batching
         private val TCP_AAD = "pb-remote-tcp".toByteArray(StandardCharsets.UTF_8)
         private val UDP_AAD = "pb-remote-udp".toByteArray(StandardCharsets.UTF_8)
     }
@@ -49,6 +52,11 @@ class RemoteControlServer(
     private val leftButtonHeld = AtomicBoolean(false)
     private val udpSeq = AtomicInteger(0)
 
+    private val moveLock = Any()
+    private var pendingDx = 0
+    private var pendingDy = 0
+    private val moveFlushScheduled = AtomicBoolean(false)
+
     private var tcpServerSocket: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private var acceptThread: Thread? = null
@@ -56,6 +64,7 @@ class RemoteControlServer(
     private var clientExecutor: ExecutorService? = null
     private var udpExecutor: ExecutorService? = null
     private var tcpWriteExecutor: ExecutorService? = null
+    private var moveScheduler: ScheduledExecutorService? = null
     private var pingJob: Job? = null
 
     @Volatile
@@ -109,6 +118,9 @@ class RemoteControlServer(
         tcpWriteExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "PulseBeam-RemoteTcpWrite").apply { isDaemon = true }
         }
+        moveScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "PulseBeam-MoveBatcher").apply { isDaemon = true }
+        }
 
         _state.update {
             it.copy(
@@ -116,6 +128,10 @@ class RemoteControlServer(
                 pcHostAddress = null,
                 pcName = null,
                 rttLatencyMs = null,
+                leftButtonHeld = false,
+                activeWindow = ActiveWindowContext(),
+                explorerSelection = ExplorerSelectionState(),
+                pcFileBrowser = PcFileBrowserState(),
                 lastStatusNote = "Ready for Windows E2EE companion"
             )
         }
@@ -169,6 +185,7 @@ class RemoteControlServer(
         running.set(false)
         udpConfirmed.set(false)
         leftButtonHeld.set(false)
+        clearPendingMoves()
         pingJob?.cancel()
         pingJob = null
         runCatching { activeClientSocket?.close() }
@@ -181,6 +198,8 @@ class RemoteControlServer(
         runCatching { udpSocket?.close() }
         udpSocket = null
         udpReceiveThread = null
+        moveScheduler?.shutdownNow()
+        moveScheduler = null
         clientExecutor?.shutdownNow()
         clientExecutor = null
         udpExecutor?.shutdownNow()
@@ -194,6 +213,10 @@ class RemoteControlServer(
                 pcName = null,
                 rttLatencyMs = null,
                 pcTypingFocusDetected = false,
+                leftButtonHeld = false,
+                activeWindow = ActiveWindowContext(),
+                explorerSelection = ExplorerSelectionState(),
+                pcFileBrowser = PcFileBrowserState(),
                 apps = defaultRemoteApps()
             )
         }
@@ -202,6 +225,36 @@ class RemoteControlServer(
     fun destroy() {
         stop()
         scope.cancel()
+    }
+
+    private fun clearPendingMoves() {
+        synchronized(moveLock) {
+            pendingDx = 0
+            pendingDy = 0
+        }
+        moveFlushScheduled.set(false)
+    }
+
+    private fun flushPendingMoves() {
+        val dx: Int
+        val dy: Int
+        synchronized(moveLock) {
+            dx = pendingDx
+            dy = pendingDy
+            pendingDx = 0
+            pendingDy = 0
+        }
+        moveFlushScheduled.set(false)
+        if (dx == 0 && dy == 0) return
+
+        // While left button is held (text selection or drag & move), send moves over TCP
+        // so Windows always processes them strictly between left_down and left_up.
+        if (udpConfirmed.get() && !leftButtonHeld.get()) {
+            val seq = udpSeq.incrementAndGet()
+            sendUdpPacket("M $seq $dx $dy\n")
+        } else {
+            sendTcpJson(JSONObject().put("t", "move").put("dx", dx).put("dy", dy))
+        }
     }
 
     private fun decryptTcpLine(rawLine: String): String? {
@@ -249,6 +302,8 @@ class RemoteControlServer(
 
             runCatching { activeClientSocket?.close() }
             udpConfirmed.set(false)
+            leftButtonHeld.set(false)
+            clearPendingMoves()
 
             activeClientSocket = socket
             activeClientWriter = writer
@@ -264,6 +319,7 @@ class RemoteControlServer(
                     status = RemoteClientStatus.CONNECTED,
                     pcHostAddress = socket.inetAddress?.hostAddress,
                     pcName = pcName,
+                    leftButtonHeld = false,
                     lastStatusNote = "E2EE connected to $pcName"
                 )
             }
@@ -280,6 +336,8 @@ class RemoteControlServer(
         } finally {
             if (activeClientSocket == socket) {
                 pingJob?.cancel()
+                leftButtonHeld.set(false)
+                clearPendingMoves()
                 activeClientSocket = null
                 activeClientWriter = null
                 clientAddress = null
@@ -291,6 +349,10 @@ class RemoteControlServer(
                         pcName = null,
                         rttLatencyMs = null,
                         pcTypingFocusDetected = false,
+                        leftButtonHeld = false,
+                        activeWindow = ActiveWindowContext(),
+                        explorerSelection = ExplorerSelectionState(),
+                        pcFileBrowser = PcFileBrowserState(),
                         lastStatusNote = "Windows companion disconnected"
                     )
                 }
@@ -322,12 +384,158 @@ class RemoteControlServer(
             "focus" -> {
                 val typing = obj.optBoolean("typing", false)
                 val hwnd = obj.optLong("hwnd", 0L)
+                _state.update { prev ->
+                    prev.copy(
+                        pcTypingFocusDetected = typing,
+                        focusedWindowHandle = hwnd,
+                        activeWindow = prev.activeWindow.copy(
+                            focusHwnd = hwnd,
+                            typingFocused = typing
+                        )
+                    )
+                }
+            }
+
+            "win_ctx" -> {
+                val hwnd = obj.optLong("hwnd", 0L)
+                val focusHwnd = obj.optLong("focusHwnd", 0L)
+                val proc = obj.optString("process", "")
+                val app = obj.optString("app", "")
+                val title = obj.optString("title", "")
+                val doc = obj.optString("doc", "")
+                val typing = obj.optBoolean("typing", false)
+                val uiaText = obj.optBoolean("uiaText", false)
+                val isPassword = obj.optBoolean("isPassword", false)
+                val isReadOnly = obj.optBoolean("isReadOnly", false)
+                val truncated = obj.optBoolean("truncated", false)
+                val text = if (isPassword) "" else obj.optString("text", "")
+                val selection = if (isPassword) "" else obj.optString("selection", "")
+
+                val ctx = ActiveWindowContext(
+                    hwnd = hwnd,
+                    focusHwnd = focusHwnd,
+                    processName = proc,
+                    appName = app,
+                    windowTitle = title,
+                    documentName = doc,
+                    typingFocused = typing,
+                    supportsUiaText = uiaText,
+                    editorText = text,
+                    selectionText = selection,
+                    isPassword = isPassword,
+                    isReadOnly = isReadOnly,
+                    textTruncated = truncated
+                )
                 _state.update {
                     it.copy(
                         pcTypingFocusDetected = typing,
-                        focusedWindowHandle = hwnd
+                        focusedWindowHandle = if (hwnd != 0L) hwnd else focusHwnd,
+                        activeWindow = ctx
                     )
                 }
+            }
+
+            "explorer_sel" -> {
+                val folder = obj.optString("folder", "")
+                val filesArr = obj.optJSONArray("files") ?: JSONArray()
+                val files = mutableListOf<ExplorerFileEntry>()
+                for (i in 0 until filesArr.length()) {
+                    val f = filesArr.optJSONObject(i) ?: continue
+                    val path = f.optString("path").trim()
+                    val name = f.optString("name").trim()
+                    if (path.isNotEmpty() && name.isNotEmpty()) {
+                        files.add(
+                            ExplorerFileEntry(
+                                name = name,
+                                path = path,
+                                isDir = f.optBoolean("isDir", false)
+                            )
+                        )
+                    }
+                }
+                val destArr = obj.optJSONArray("dests") ?: JSONArray()
+                val dests = mutableListOf<ExplorerFileEntry>()
+                for (i in 0 until destArr.length()) {
+                    val d = destArr.optJSONObject(i) ?: continue
+                    val path = d.optString("path").trim()
+                    val name = d.optString("name").trim()
+                    if (path.isNotEmpty() && name.isNotEmpty()) {
+                        dests.add(
+                            ExplorerFileEntry(
+                                name = name,
+                                path = path,
+                                isDir = true
+                            )
+                        )
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        explorerSelection = ExplorerSelectionState(
+                            currentFolder = folder,
+                            selectedFiles = files,
+                            quickFolders = dests
+                        )
+                    )
+                }
+            }
+
+            "fs_entries" -> {
+                val path = obj.optString("path", "")
+                val parent = obj.optString("parent", "")
+                val error = obj.optString("error", "").ifBlank { null }
+                val entriesArr = obj.optJSONArray("entries") ?: JSONArray()
+                val entries = mutableListOf<PcFsEntry>()
+                for (i in 0 until entriesArr.length()) {
+                    val e = entriesArr.optJSONObject(i) ?: continue
+                    val entryPath = e.optString("path").trim()
+                    val entryName = e.optString("name").trim()
+                    if (entryPath.isNotEmpty() && entryName.isNotEmpty()) {
+                        entries.add(
+                            PcFsEntry(
+                                name = entryName,
+                                path = entryPath,
+                                isDir = e.optBoolean("isDir", false),
+                                sizeBytes = e.optLong("sizeBytes", 0L),
+                                modifiedMs = e.optLong("modifiedMs", 0L)
+                            )
+                        )
+                    }
+                }
+                val rootsArr = obj.optJSONArray("roots") ?: JSONArray()
+                val roots = mutableListOf<ExplorerFileEntry>()
+                for (i in 0 until rootsArr.length()) {
+                    val r = rootsArr.optJSONObject(i) ?: continue
+                    val rootPath = r.optString("path").trim()
+                    val rootName = r.optString("name").trim()
+                    if (rootPath.isNotEmpty() && rootName.isNotEmpty()) {
+                        roots.add(
+                            ExplorerFileEntry(
+                                name = rootName,
+                                path = rootPath,
+                                isDir = true
+                            )
+                        )
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        pcFileBrowser = PcFileBrowserState(
+                            currentPath = path,
+                            parentPath = parent,
+                            entries = entries,
+                            roots = roots,
+                            isLoading = false,
+                            errorMessage = error
+                        )
+                    )
+                }
+            }
+
+            "btn_state" -> {
+                val held = obj.optBoolean("leftHeld", false)
+                leftButtonHeld.set(held)
+                _state.update { it.copy(leftButtonHeld = held) }
             }
 
             "apps" -> {
@@ -392,20 +600,29 @@ class RemoteControlServer(
     fun sendMouseMove(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
         onClientActivity()
-        // While left button is held (text selection or drag & move), send moves over TCP
-        // so Windows always processes them strictly between left_down and left_up.
-        if (udpConfirmed.get() && !leftButtonHeld.get()) {
-            val seq = udpSeq.incrementAndGet()
-            sendUdpPacket("M $seq $dx $dy\n")
-        } else {
-            sendTcpJson(JSONObject().put("t", "move").put("dx", dx).put("dy", dy))
+        synchronized(moveLock) {
+            pendingDx = (pendingDx + dx).coerceIn(-600, 600)
+            pendingDy = (pendingDy + dy).coerceIn(-600, 600)
+        }
+        val scheduler = moveScheduler
+        if (scheduler == null || scheduler.isShutdown) {
+            flushPendingMoves()
+            return
+        }
+        if (moveFlushScheduled.compareAndSet(false, true)) {
+            runCatching {
+                scheduler.schedule({ flushPendingMoves() }, MOVE_BATCH_INTERVAL_MS, TimeUnit.MILLISECONDS)
+            }.onFailure {
+                moveFlushScheduled.set(false)
+                flushPendingMoves()
+            }
         }
     }
 
     fun sendScroll(wheelDelta: Int, horizontal: Boolean = false) {
         if (wheelDelta == 0) return
         onClientActivity()
-        if (udpConfirmed.get()) {
+        if (udpConfirmed.get() && !leftButtonHeld.get()) {
             val seq = udpSeq.incrementAndGet()
             sendUdpPacket("W $seq $wheelDelta ${if (horizontal) 1 else 0}\n")
         } else {
@@ -414,10 +631,17 @@ class RemoteControlServer(
     }
 
     fun sendClick(button: String = "left", action: String = "click") {
+        flushPendingMoves()
         if (button == "left") {
             when (action) {
-                "down" -> leftButtonHeld.set(true)
-                "up", "click", "dbl" -> leftButtonHeld.set(false)
+                "down", "drag_start", "select_down" -> {
+                    leftButtonHeld.set(true)
+                    _state.update { it.copy(leftButtonHeld = true) }
+                }
+                "up", "click", "dbl" -> {
+                    leftButtonHeld.set(false)
+                    _state.update { it.copy(leftButtonHeld = false) }
+                }
             }
         }
         onClientActivity()
@@ -433,6 +657,93 @@ class RemoteControlServer(
         if (text.isEmpty()) return
         onClientActivity()
         sendTcpJson(JSONObject().put("t", "text").put("s", text))
+    }
+
+    fun setFocusedWindowText(text: String, replace: Boolean = false, silent: Boolean = false) {
+        onClientActivity()
+        sendTcpJson(
+            JSONObject()
+                .put("t", "set_text")
+                .put("s", text)
+                .put("replace", replace)
+                .put("silent", silent)
+        )
+    }
+
+    fun requestWindowContextRefresh() {
+        onClientActivity()
+        sendTcpJson(JSONObject().put("t", "req_ctx"))
+    }
+
+    fun movePcFiles(sources: List<String>, destination: String, refreshPath: String? = null) {
+        if (sources.isEmpty() || destination.isBlank()) return
+        onClientActivity()
+        val arr = JSONArray().apply { sources.forEach { put(it) } }
+        val payload = JSONObject()
+            .put("t", "move_files")
+            .put("sources", arr)
+            .put("dest", destination.trim())
+        if (!refreshPath.isNullOrBlank()) {
+            payload.put("refreshPath", refreshPath.trim())
+        }
+        sendTcpJson(payload)
+    }
+
+    fun listPcDirectory(path: String = "") {
+        onClientActivity()
+        _state.update {
+            it.copy(
+                pcFileBrowser = it.pcFileBrowser.copy(
+                    isLoading = true,
+                    errorMessage = null
+                )
+            )
+        }
+        sendTcpJson(JSONObject().put("t", "fs_list").put("path", path.trim()))
+    }
+
+    fun createPcFolder(parent: String, name: String) {
+        if (parent.isBlank() || name.isBlank()) return
+        onClientActivity()
+        _state.update { it.copy(pcFileBrowser = it.pcFileBrowser.copy(isLoading = true)) }
+        sendTcpJson(
+            JSONObject()
+                .put("t", "fs_mkdir")
+                .put("parent", parent.trim())
+                .put("name", name.trim())
+        )
+    }
+
+    fun renamePcEntry(path: String, newName: String, refreshPath: String? = null) {
+        if (path.isBlank() || newName.isBlank()) return
+        onClientActivity()
+        val payload = JSONObject()
+            .put("t", "fs_rename")
+            .put("path", path.trim())
+            .put("newName", newName.trim())
+        if (!refreshPath.isNullOrBlank()) {
+            payload.put("refreshPath", refreshPath.trim())
+        }
+        sendTcpJson(payload)
+    }
+
+    fun deletePcEntries(paths: List<String>, refreshPath: String? = null) {
+        if (paths.isEmpty()) return
+        onClientActivity()
+        val arr = JSONArray().apply { paths.forEach { put(it) } }
+        val payload = JSONObject()
+            .put("t", "fs_delete")
+            .put("paths", arr)
+        if (!refreshPath.isNullOrBlank()) {
+            payload.put("refreshPath", refreshPath.trim())
+        }
+        sendTcpJson(payload)
+    }
+
+    fun openPcEntry(path: String) {
+        if (path.isBlank()) return
+        onClientActivity()
+        sendTcpJson(JSONObject().put("t", "fs_open").put("path", path.trim()))
     }
 
     fun sendVirtualKey(vkCode: Int, modifiers: List<String> = emptyList()) {
@@ -457,6 +768,8 @@ class RemoteControlServer(
     }
 
     fun lockPc() {
+        leftButtonHeld.set(false)
+        _state.update { it.copy(leftButtonHeld = false) }
         onClientActivity()
         sendTcpJson(JSONObject().put("t", "lock"))
     }
@@ -503,12 +816,58 @@ class RemoteControlServer(
         sendTcpJson(JSONObject().put("t", "clip").put("text", text))
     }
 
+    fun applyPointerPreset(preset: PointerPreset) {
+        if (preset == PointerPreset.CUSTOM) {
+            _state.update { it.copy(pointerPreset = PointerPreset.CUSTOM) }
+            return
+        }
+        _state.update {
+            it.copy(
+                pointerPreset = preset,
+                sensitivity = preset.sensitivity,
+                accelerationStrength = preset.acceleration,
+                scrollSpeed = preset.scrollSpeed
+            )
+        }
+    }
+
     fun setSensitivity(value: Float) {
-        _state.update { it.copy(sensitivity = value.coerceIn(0.5f, 3.0f)) }
+        _state.update {
+            it.copy(
+                pointerPreset = PointerPreset.CUSTOM,
+                sensitivity = value.coerceIn(0.5f, 3.0f)
+            )
+        }
+    }
+
+    fun setAccelerationStrength(value: Float) {
+        _state.update {
+            it.copy(
+                pointerPreset = PointerPreset.CUSTOM,
+                accelerationStrength = value.coerceIn(0.4f, 1.8f)
+            )
+        }
+    }
+
+    fun setScrollSpeed(value: Float) {
+        _state.update {
+            it.copy(
+                pointerPreset = PointerPreset.CUSTOM,
+                scrollSpeed = value.coerceIn(0.4f, 3.0f)
+            )
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        _state.update { it.copy(hapticsEnabled = enabled) }
     }
 
     fun setAutoKeyboardOnFocus(enabled: Boolean) {
         _state.update { it.copy(autoKeyboardOnFocus = enabled) }
+    }
+
+    fun setInstantLiveTyping(enabled: Boolean) {
+        _state.update { it.copy(instantLiveTyping = enabled) }
     }
 
     fun setDynamicClipboardSync(enabled: Boolean) {

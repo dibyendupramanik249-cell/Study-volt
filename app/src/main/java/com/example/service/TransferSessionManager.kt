@@ -23,6 +23,7 @@ import com.example.network.HotspotStartResult
 import com.example.network.LocalHotspotController
 import com.example.network.LocalTransferServer
 import com.example.remote.PointerMotionEngine
+import com.example.remote.PointerPreset
 import com.example.remote.RemoteAppShortcut
 import com.example.remote.RemoteControlServer
 import com.example.remote.RemoteSessionState
@@ -310,6 +311,35 @@ class TransferSessionManager private constructor(private val appContext: Context
         _receivedFiles.value = emptyList()
     }
 
+    fun moveReceivedFiles(ids: Set<String>, destinationSubfolder: String, onComplete: (Int, Int) -> Unit = { _, _ -> }) {
+        if (ids.isEmpty()) {
+            onComplete(0, 0)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            var movedCount = 0
+            var failedCount = 0
+            val current = _receivedFiles.value
+            val updatedList = current.map { item ->
+                if (item.id in ids) {
+                    runCatching {
+                        storageHelper.moveReceivedFile(item, destinationSubfolder)
+                    }.onSuccess {
+                        movedCount++
+                    }.onFailure {
+                        failedCount++
+                    }.getOrElse { item }
+                } else {
+                    item
+                }
+            }
+            _receivedFiles.value = updatedList
+            scope.launch(Dispatchers.Main.immediate) {
+                onComplete(movedCount, failedCount)
+            }
+        }
+    }
+
     fun updateAutoOffMinutes(minutes: Int) {
         scope.launch {
             settingsRepository.setAutoOffMinutes(minutes)
@@ -341,9 +371,21 @@ class TransferSessionManager private constructor(private val appContext: Context
             rawDyPx = rawDyPx,
             dtMs = dtMs,
             sensitivity = state.sensitivity,
-            rttLatencyMs = state.rttLatencyMs
+            rttLatencyMs = state.rttLatencyMs,
+            accelerationStrength = state.accelerationStrength
         )
         rs.sendMouseMove(delta.dx, delta.dy)
+    }
+
+    fun sendScrollDelta(rawDxPx: Float, rawDyPx: Float) {
+        val rs = remoteServer ?: return
+        val (hDelta, vDelta) = pointerMotionEngine.processScroll(
+            rawDxPx = rawDxPx,
+            rawDyPx = rawDyPx,
+            scrollSpeed = _remoteState.value.scrollSpeed
+        )
+        if (vDelta != 0) rs.sendScroll(vDelta, horizontal = false)
+        if (hDelta != 0) rs.sendScroll(hDelta, horizontal = true)
     }
 
     fun resetPointerEngine() {
@@ -360,6 +402,38 @@ class TransferSessionManager private constructor(private val appContext: Context
 
     fun sendRemoteText(text: String) {
         remoteServer?.sendUnicodeText(text)
+    }
+
+    fun setFocusedWindowText(text: String, replace: Boolean = false, silent: Boolean = false) {
+        remoteServer?.setFocusedWindowText(text, replace, silent)
+    }
+
+    fun requestWindowContextRefresh() {
+        remoteServer?.requestWindowContextRefresh()
+    }
+
+    fun movePcFiles(sources: List<String>, destination: String, refreshPath: String? = null) {
+        remoteServer?.movePcFiles(sources, destination, refreshPath)
+    }
+
+    fun listPcDirectory(path: String = "") {
+        remoteServer?.listPcDirectory(path)
+    }
+
+    fun createPcFolder(parent: String, name: String) {
+        remoteServer?.createPcFolder(parent, name)
+    }
+
+    fun renamePcEntry(path: String, newName: String, refreshPath: String? = null) {
+        remoteServer?.renamePcEntry(path, newName, refreshPath)
+    }
+
+    fun deletePcEntries(paths: List<String>, refreshPath: String? = null) {
+        remoteServer?.deletePcEntries(paths, refreshPath)
+    }
+
+    fun openPcEntry(path: String) {
+        remoteServer?.openPcEntry(path)
     }
 
     fun sendRemoteKey(vkCode: Int, modifiers: List<String> = emptyList()) {
@@ -429,12 +503,32 @@ class TransferSessionManager private constructor(private val appContext: Context
         remoteServer?.setDynamicScreenSync(enabled)
     }
 
+    fun applyPointerPreset(preset: PointerPreset) {
+        remoteServer?.applyPointerPreset(preset)
+    }
+
     fun setRemoteSensitivity(value: Float) {
         remoteServer?.setSensitivity(value)
     }
 
+    fun setRemoteAcceleration(value: Float) {
+        remoteServer?.setAccelerationStrength(value)
+    }
+
+    fun setRemoteScrollSpeed(value: Float) {
+        remoteServer?.setScrollSpeed(value)
+    }
+
+    fun setRemoteHapticsEnabled(enabled: Boolean) {
+        remoteServer?.setHapticsEnabled(enabled)
+    }
+
     fun setAutoKeyboardOnFocus(enabled: Boolean) {
         remoteServer?.setAutoKeyboardOnFocus(enabled)
+    }
+
+    fun setInstantLiveTyping(enabled: Boolean) {
+        remoteServer?.setInstantLiveTyping(enabled)
     }
 
     fun setDynamicClipboardSync(enabled: Boolean) {

@@ -288,11 +288,76 @@ public static class PbInput {
         public RECT rcCaret;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSG {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    public delegate void WinEventDelegate(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime
+    );
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
     [DllImport("user32.dll")]
     public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(
+        uint eventMin,
+        uint eventMax,
+        IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc,
+        uint idProcess,
+        uint idThread,
+        uint dwFlags
+    );
+
+    [DllImport("user32.dll")]
+    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    [DllImport("user32.dll")]
+    public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    public static extern bool TranslateMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+    [DllImport("user32.dll")]
+    public static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
@@ -307,8 +372,170 @@ public static class PbInput {
     public const uint MOUSEEVENTF_HWHEEL = 0x01000;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const uint KEYEVENTF_UNICODE = 0x0004;
+    private const int SM_CXDRAG = 68;
+    private const int SM_CYDRAG = 69;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WM_QUIT = 0x0012;
+
+    private static readonly object _btnLock = new object();
+    private static bool _leftHeld = false;
+    private static bool _dragThresholdPending = false;
+    private static int _dragAccumX = 0;
+    private static int _dragAccumY = 0;
+    private static long _lastHeldInputTicks = 0L;
+
+    private static volatile bool _foregroundDirty = true;
+    private static System.Threading.Thread _hookThread;
+    private static uint _hookThreadId = 0;
+    private static WinEventDelegate _hookDelegate;
+
+    public static bool IsLeftHeld {
+        get { lock (_btnLock) { return _leftHeld; } }
+    }
+
+    public static bool ConsumeForegroundDirty() {
+        if (_foregroundDirty) {
+            _foregroundDirty = false;
+            return true;
+        }
+        return false;
+    }
+
+    public static void StartForegroundHook() {
+        if (_hookThread != null && _hookThread.IsAlive) return;
+        _hookDelegate = new WinEventDelegate((h, ev, hwnd, idObj, idChild, th, t) => {
+            _foregroundDirty = true;
+        });
+        _hookThread = new System.Threading.Thread(() => {
+            _hookThreadId = GetCurrentThreadId();
+            IntPtr hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero,
+                _hookDelegate,
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT
+            );
+            try {
+                MSG msg;
+                while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+                    TranslateMessage(ref msg);
+                    DispatchMessage(ref msg);
+                }
+            } finally {
+                if (hook != IntPtr.Zero) UnhookWinEvent(hook);
+                _hookThreadId = 0;
+            }
+        });
+        _hookThread.IsBackground = true;
+        _hookThread.SetApartmentState(System.Threading.ApartmentState.STA);
+        _hookThread.Start();
+    }
+
+    public static void StopForegroundHook() {
+        uint tid = _hookThreadId;
+        if (tid != 0) {
+            PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    public static void BeginLeftHold(bool isDrag) {
+        lock (_btnLock) {
+            if (!_leftHeld) {
+                MouseButton(MOUSEEVENTF_LEFTDOWN);
+                _leftHeld = true;
+            }
+            _dragThresholdPending = isDrag;
+            _dragAccumX = 0;
+            _dragAccumY = 0;
+            _lastHeldInputTicks = DateTime.UtcNow.Ticks;
+        }
+    }
+
+    public static void EndLeftHold() {
+        lock (_btnLock) {
+            if (_leftHeld) {
+                MouseButton(MOUSEEVENTF_LEFTUP);
+                _leftHeld = false;
+            }
+            _dragThresholdPending = false;
+            _dragAccumX = 0;
+            _dragAccumY = 0;
+        }
+    }
+
+    public static bool ReleaseHeldIfTimedOut(int timeoutSeconds) {
+        lock (_btnLock) {
+            if (!_leftHeld) return false;
+            long elapsedTicks = DateTime.UtcNow.Ticks - _lastHeldInputTicks;
+            if (elapsedTicks >= TimeSpan.FromSeconds(timeoutSeconds).Ticks) {
+                MouseButton(MOUSEEVENTF_LEFTUP);
+                _leftHeld = false;
+                _dragThresholdPending = false;
+                _dragAccumX = 0;
+                _dragAccumY = 0;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public static void ReleaseAllButtons() {
+        lock (_btnLock) {
+            MouseButton(MOUSEEVENTF_LEFTUP);
+            _leftHeld = false;
+            _dragThresholdPending = false;
+            _dragAccumX = 0;
+            _dragAccumY = 0;
+        }
+    }
 
     public static void MoveMouse(int dx, int dy) {
+        if (dx == 0 && dy == 0) return;
+        bool stepForDrag = false;
+        lock (_btnLock) {
+            if (_leftHeld) {
+                _lastHeldInputTicks = DateTime.UtcNow.Ticks;
+                if (_dragThresholdPending) {
+                    stepForDrag = true;
+                    _dragAccumX += dx;
+                    _dragAccumY += dy;
+                    int cx = Math.Max(4, GetSystemMetrics(SM_CXDRAG));
+                    int cy = Math.Max(4, GetSystemMetrics(SM_CYDRAG));
+                    if (Math.Abs(_dragAccumX) >= cx || Math.Abs(_dragAccumY) >= cy) {
+                        _dragThresholdPending = false;
+                    }
+                }
+            }
+        }
+
+        if (!stepForDrag) {
+            SendMoveSingle(dx, dy);
+            return;
+        }
+
+        // Send smooth intermediate steps so Windows Explorer reliably crosses SM_CXDRAG/SM_CYDRAG
+        int maxAbs = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        int steps = Math.Max(2, Math.Min(8, (maxAbs + 2) / 3));
+        int sentX = 0;
+        int sentY = 0;
+        for (int i = 1; i <= steps; i++) {
+            int targetX = (int)Math.Round((double)dx * i / steps);
+            int targetY = (int)Math.Round((double)dy * i / steps);
+            int stepX = targetX - sentX;
+            int stepY = targetY - sentY;
+            if (stepX != 0 || stepY != 0) {
+                SendMoveSingle(stepX, stepY);
+                sentX = targetX;
+                sentY = targetY;
+                System.Threading.Thread.Sleep(2);
+            }
+        }
+    }
+
+    private static void SendMoveSingle(int dx, int dy) {
         INPUT[] inp = new INPUT[1];
         inp[0].type = INPUT_MOUSE;
         inp[0].u.mi.dx = dx;
@@ -358,18 +585,46 @@ public static class PbInput {
         SendInput((uint)inp.Length, inp, Marshal.SizeOf(typeof(INPUT)));
     }
 
+    public static long GetForegroundHwnd() {
+        return GetForegroundWindow().ToInt64();
+    }
+
+    public static string GetWindowTitleText(long hwndVal) {
+        IntPtr hwnd = new IntPtr(hwndVal);
+        if (hwnd == IntPtr.Zero) return "";
+        int len = GetWindowTextLength(hwnd);
+        if (len <= 0) return "";
+        var sb = new StringBuilder(len + 1);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    public static uint GetWindowPid(long hwndVal) {
+        IntPtr hwnd = new IntPtr(hwndVal);
+        if (hwnd == IntPtr.Zero) return 0;
+        uint pid = 0;
+        GetWindowThreadProcessId(hwnd, out pid);
+        return pid;
+    }
+
     public static bool IsTypingFocused() {
+        IntPtr fg = GetForegroundWindow();
+        uint pid = 0;
+        uint tid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0;
         GUITHREADINFO info = new GUITHREADINFO();
         info.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
-        if (!GetGUIThreadInfo(0, ref info)) return false;
+        if (!GetGUIThreadInfo(tid, ref info)) return false;
         return info.hwndCaret != IntPtr.Zero || (info.flags & 0x0001) != 0;
     }
 
     public static long GetFocusedHandle() {
+        IntPtr fg = GetForegroundWindow();
+        uint pid = 0;
+        uint tid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0;
         GUITHREADINFO info = new GUITHREADINFO();
         info.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
-        if (!GetGUIThreadInfo(0, ref info)) return 0;
-        return info.hwndFocus.ToInt64();
+        if (!GetGUIThreadInfo(tid, ref info)) return fg.ToInt64();
+        return info.hwndFocus != IntPtr.Zero ? info.hwndFocus.ToInt64() : fg.ToInt64();
     }
 }
 
@@ -468,6 +723,17 @@ public static class PbScreenWindow {
     if (-not ('PbInput' -as [type])) {
         Add-Type -TypeDefinition ${'$'}win32Code -Language CSharp -ReferencedAssemblies @("System.Windows.Forms", "System.Drawing")
     }
+
+    ${'$'}uiaAvailable = ${'$'}false
+    try {
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+        Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+        ${'$'}uiaAvailable = ${'$'}true
+    } catch {
+        ${'$'}uiaAvailable = ${'$'}false
+    }
+
+    try { [PbInput]::StartForegroundHook() } catch {}
 
     ${'$'}hostIp = '$safeHost'
     ${'$'}tcpPort = $tcpPort
@@ -620,6 +886,491 @@ public static class PbScreenWindow {
         }
     }
 
+    function Get-FriendlyAppName([string]${'$'}procName) {
+        if ([string]::IsNullOrWhiteSpace(${'$'}procName)) { return "Windows" }
+        switch (${'$'}procName.ToLowerInvariant()) {
+            "notepad" { return "Notepad" }
+            "wordpad" { return "WordPad" }
+            "winword" { return "Word" }
+            "excel" { return "Excel" }
+            "powerpnt" { return "PowerPoint" }
+            "explorer" { return "File Explorer" }
+            "code" { return "VS Code" }
+            "chrome" { return "Chrome" }
+            "msedge" { return "Edge" }
+            "firefox" { return "Firefox" }
+            "windowsterminal" { return "Terminal" }
+            "powershell" { return "PowerShell" }
+            "pwsh" { return "PowerShell" }
+            "cmd" { return "Command Prompt" }
+            "calc" { return "Calculator" }
+            "applicationframehost" { return "App" }
+            default {
+                return (${'$'}procName.Substring(0, 1).ToUpperInvariant() + ${'$'}procName.Substring(1))
+            }
+        }
+    }
+
+    function Parse-DocumentName([string]${'$'}title, [string]${'$'}appName) {
+        if ([string]::IsNullOrWhiteSpace(${'$'}title)) { return "" }
+        ${'$'}t = ${'$'}title.Trim().TrimStart('*').Trim()
+        ${'$'}seps = @(" - ", " — ", " – ")
+        foreach (${'$'}sep in ${'$'}seps) {
+            ${'$'}idx = ${'$'}t.LastIndexOf(${'$'}sep)
+            if (${'$'}idx -gt 0) {
+                ${'$'}left = ${'$'}t.Substring(0, ${'$'}idx).Trim().TrimStart('*').Trim()
+                ${'$'}right = ${'$'}t.Substring(${'$'}idx + ${'$'}sep.Length).Trim()
+                if (${'$'}right -and (${'$'}right.IndexOf(${'$'}appName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ${'$'}left.Contains('.'))) {
+                    return ${'$'}left
+                }
+            }
+        }
+        if (${'$'}t.Equals(${'$'}appName, [System.StringComparison]::OrdinalIgnoreCase)) { return "" }
+        return ${'$'}t
+    }
+
+    function Get-ActiveWindowContext {
+        ${'$'}hwnd = [PbInput]::GetForegroundHwnd()
+        ${'$'}focusHwnd = [PbInput]::GetFocusedHandle()
+        ${'$'}title = [PbInput]::GetWindowTitleText(${'$'}hwnd)
+        ${'$'}pidVal = [PbInput]::GetWindowPid(${'$'}hwnd)
+        ${'$'}procName = ""
+        if (${'$'}pidVal -gt 0) {
+            try { ${'$'}procName = (Get-Process -Id ${'$'}pidVal -ErrorAction Stop).ProcessName } catch {}
+        }
+        ${'$'}appName = Get-FriendlyAppName ${'$'}procName
+        ${'$'}docName = Parse-DocumentName ${'$'}title ${'$'}appName
+        ${'$'}typing = [PbInput]::IsTypingFocused()
+
+        ${'$'}uiaTextSupported = ${'$'}false
+        ${'$'}editorText = ""
+        ${'$'}selectionText = ""
+        ${'$'}isPassword = ${'$'}false
+        ${'$'}isReadOnly = ${'$'}false
+        ${'$'}textTruncated = ${'$'}false
+
+        if (${'$'}uiaAvailable) {
+            try {
+                ${'$'}el = [System.Windows.Automation.AutomationElement]::FocusedElement
+                if (${'$'}null -ne ${'$'}el) {
+                    try { ${'$'}isPassword = [bool]${'$'}el.Current.IsPassword } catch {}
+                    ${'$'}ctrlType = ${'$'}null
+                    try { ${'$'}ctrlType = ${'$'}el.Current.ControlType } catch {}
+                    if (${'$'}ctrlType -eq [System.Windows.Automation.ControlType]::Edit -or ${'$'}ctrlType -eq [System.Windows.Automation.ControlType]::Document) {
+                        ${'$'}typing = ${'$'}true
+                    }
+                    if (-not ${'$'}isPassword) {
+                        ${'$'}vp = ${'$'}null
+                        if (${'$'}el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]${'$'}vp)) {
+                            ${'$'}uiaTextSupported = ${'$'}true
+                            try { ${'$'}isReadOnly = [bool]${'$'}vp.Current.IsReadOnly } catch {}
+                            try {
+                                ${'$'}v = [string]${'$'}vp.Current.Value
+                                if (${'$'}null -ne ${'$'}v) {
+                                    if (${'$'}v.Length -gt 4000) {
+                                        ${'$'}editorText = ${'$'}v.Substring(${'$'}v.Length - 4000)
+                                        ${'$'}textTruncated = ${'$'}true
+                                    } else {
+                                        ${'$'}editorText = ${'$'}v
+                                    }
+                                }
+                            } catch {}
+                        }
+                        ${'$'}tp = ${'$'}null
+                        if (${'$'}el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]${'$'}tp)) {
+                            ${'$'}uiaTextSupported = ${'$'}true
+                            if ([string]::IsNullOrEmpty(${'$'}editorText)) {
+                                try {
+                                    ${'$'}docRange = ${'$'}tp.DocumentRange.Clone()
+                                    ${'$'}probe = ${'$'}docRange.GetText(4001)
+                                    if (${'$'}null -ne ${'$'}probe -and ${'$'}probe.Length -gt 4000) {
+                                        ${'$'}textTruncated = ${'$'}true
+                                        try {
+                                            ${'$'}tailRange = ${'$'}tp.DocumentRange.Clone()
+                                            ${'$'}tailRange.MoveEndpointByUnit(
+                                                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                                                [System.Windows.Automation.Text.TextUnit]::Character,
+                                                0
+                                            ) | Out-Null
+                                            ${'$'}tailRange.MoveEndpointByRange(
+                                                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                                                ${'$'}tp.DocumentRange,
+                                                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End
+                                            ) | Out-Null
+                                            ${'$'}tailRange.MoveEndpointByUnit(
+                                                [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start,
+                                                [System.Windows.Automation.Text.TextUnit]::Character,
+                                                -4000
+                                            ) | Out-Null
+                                            ${'$'}rawTail = ${'$'}tailRange.GetText(4000)
+                                            if (${'$'}null -ne ${'$'}rawTail) { ${'$'}editorText = ${'$'}rawTail.TrimEnd("`r", "`n") }
+                                            else { ${'$'}editorText = ${'$'}probe.Substring(0, 4000).TrimEnd("`r", "`n") }
+                                        } catch {
+                                            ${'$'}editorText = ${'$'}probe.Substring(0, 4000).TrimEnd("`r", "`n")
+                                        }
+                                    } elseif (${'$'}null -ne ${'$'}probe) {
+                                        ${'$'}editorText = ${'$'}probe.TrimEnd("`r", "`n")
+                                    }
+                                } catch {}
+                            }
+                            try {
+                                ${'$'}selRanges = ${'$'}tp.GetSelection()
+                                if (${'$'}null -ne ${'$'}selRanges -and ${'$'}selRanges.Length -gt 0) {
+                                    ${'$'}sTxt = ${'$'}selRanges[0].GetText(500)
+                                    if (${'$'}null -ne ${'$'}sTxt) { ${'$'}selectionText = ${'$'}sTxt }
+                                }
+                            } catch {}
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        return @{
+            t = "win_ctx"
+            hwnd = [long]${'$'}hwnd
+            focusHwnd = [long]${'$'}focusHwnd
+            process = ${'$'}procName
+            app = ${'$'}appName
+            title = ${'$'}title
+            doc = ${'$'}docName
+            typing = [bool]${'$'}typing
+            uiaText = [bool]${'$'}uiaTextSupported
+            text = ${'$'}editorText
+            selection = ${'$'}selectionText
+            isPassword = [bool]${'$'}isPassword
+            isReadOnly = [bool]${'$'}isReadOnly
+            truncated = [bool]${'$'}textTruncated
+        }
+    }
+
+    function Set-FocusedUiaText([string]${'$'}newText, [bool]${'$'}allowPasteFallback) {
+        ${'$'}winText = (${'$'}newText -replace "\r?\n", "`r`n")
+        if (${'$'}uiaAvailable) {
+            try {
+                ${'$'}el = [System.Windows.Automation.AutomationElement]::FocusedElement
+                if (${'$'}null -ne ${'$'}el) {
+                    if (${'$'}el.Current.IsPassword) { return ${'$'}false }
+                    ${'$'}vp = ${'$'}null
+                    if (${'$'}el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]${'$'}vp)) {
+                        if (-not ${'$'}vp.Current.IsReadOnly) {
+                            ${'$'}vp.SetValue(${'$'}winText)
+                            return ${'$'}true
+                        }
+                    }
+                }
+            } catch {}
+        }
+        if (${'$'}allowPasteFallback) {
+            try {
+                ${'$'}prevClip = ${'$'}null
+                ${'$'}hadText = [System.Windows.Forms.Clipboard]::ContainsText()
+                if (${'$'}hadText) { ${'$'}prevClip = [System.Windows.Forms.Clipboard]::GetText() }
+                [System.Windows.Forms.Clipboard]::SetText(${'$'}winText)
+                [PbInput]::SendVk(0x11, ${'$'}false)
+                [PbInput]::SendVk(0x41, ${'$'}false)
+                [PbInput]::SendVk(0x41, ${'$'}true)
+                [PbInput]::SendVk(0x56, ${'$'}false)
+                [PbInput]::SendVk(0x56, ${'$'}true)
+                [PbInput]::SendVk(0x11, ${'$'}true)
+                Start-Sleep -Milliseconds 120
+                if (${'$'}hadText -and ${'$'}null -ne ${'$'}prevClip) {
+                    [System.Windows.Forms.Clipboard]::SetText(${'$'}prevClip)
+                }
+                return ${'$'}true
+            } catch {}
+        }
+        return ${'$'}false
+    }
+
+    function Get-QuickFolders([string]${'$'}currentFolder) {
+        ${'$'}dests = New-Object System.Collections.ArrayList
+        ${'$'}seen = @{}
+        ${'$'}userHome = [Environment]::GetFolderPath('UserProfile')
+        ${'$'}candidates = @(
+            @{ name = "Desktop"; path = [Environment]::GetFolderPath('Desktop') },
+            @{ name = "Documents"; path = [Environment]::GetFolderPath('MyDocuments') },
+            @{ name = "Downloads"; path = (Join-Path ${'$'}userHome "Downloads") },
+            @{ name = "Pictures"; path = [Environment]::GetFolderPath('MyPictures') },
+            @{ name = "Videos"; path = [Environment]::GetFolderPath('MyVideos') },
+            @{ name = "Music"; path = [Environment]::GetFolderPath('MyMusic') }
+        )
+        if (-not [string]::IsNullOrWhiteSpace(${'$'}currentFolder) -and (Test-Path -LiteralPath ${'$'}currentFolder)) {
+            try {
+                ${'$'}parent = Split-Path -Path ${'$'}currentFolder -Parent
+                if (-not [string]::IsNullOrWhiteSpace(${'$'}parent) -and (Test-Path -LiteralPath ${'$'}parent)) {
+                    ${'$'}candidates = @(@{ name = "Parent Folder"; path = ${'$'}parent }) + ${'$'}candidates
+                }
+                Get-ChildItem -LiteralPath ${'$'}currentFolder -Directory -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object {
+                    ${'$'}candidates += @{ name = ${'$'}_.Name; path = ${'$'}_.FullName }
+                }
+            } catch {}
+        }
+        foreach (${'$'}c in ${'$'}candidates) {
+            ${'$'}p = [string]${'$'}c.path
+            if (-not [string]::IsNullOrWhiteSpace(${'$'}p) -and -not ${'$'}seen.ContainsKey(${'$'}p.ToLowerInvariant()) -and (Test-Path -LiteralPath ${'$'}p)) {
+                ${'$'}seen[${'$'}p.ToLowerInvariant()] = ${'$'}true
+                [void]${'$'}dests.Add(@{ name = [string]${'$'}c.name; path = ${'$'}p })
+            }
+        }
+        return @(${'$'}dests)
+    }
+
+    function Get-ExplorerSelection {
+        ${'$'}files = New-Object System.Collections.ArrayList
+        ${'$'}currentFolder = ""
+        try {
+            ${'$'}fgHwnd = [PbInput]::GetForegroundHwnd()
+            ${'$'}shell = New-Object -ComObject Shell.Application
+            ${'$'}targetWin = ${'$'}null
+            foreach (${'$'}w in ${'$'}shell.Windows()) {
+                try {
+                    if ([string]${'$'}w.FullName -notmatch 'explorer\.exe${'$'}') { continue }
+                    if ([long]${'$'}w.HWND -eq ${'$'}fgHwnd) {
+                        ${'$'}targetWin = ${'$'}w
+                        break
+                    }
+                    if (${'$'}null -eq ${'$'}targetWin) { ${'$'}targetWin = ${'$'}w }
+                } catch {}
+            }
+            if (${'$'}null -ne ${'$'}targetWin) {
+                try {
+                    ${'$'}folderObj = ${'$'}targetWin.Document.Folder
+                    if (${'$'}null -ne ${'$'}folderObj -and ${'$'}null -ne ${'$'}folderObj.Self) {
+                        ${'$'}currentFolder = [string]${'$'}folderObj.Self.Path
+                    }
+                } catch {}
+                try {
+                    ${'$'}sel = ${'$'}targetWin.Document.SelectedItems()
+                    if (${'$'}null -ne ${'$'}sel) {
+                        ${'$'}count = 0
+                        foreach (${'$'}item in ${'$'}sel) {
+                            if (${'$'}count -ge 50) { break }
+                            ${'$'}ip = [string]${'$'}item.Path
+                            ${'$'}in = [string]${'$'}item.Name
+                            if (-not [string]::IsNullOrWhiteSpace(${'$'}ip) -and -not [string]::IsNullOrWhiteSpace(${'$'}in)) {
+                                [void]${'$'}files.Add(@{ name = ${'$'}in; path = ${'$'}ip; isDir = [bool]${'$'}item.IsFolder })
+                                ${'$'}count++
+                            }
+                        }
+                    }
+                } catch {}
+            }
+        } catch {}
+        return @{
+            t = "explorer_sel"
+            folder = ${'$'}currentFolder
+            files = @(${'$'}files)
+            dests = @(Get-QuickFolders ${'$'}currentFolder)
+        }
+    }
+
+    function Move-SelectedPcFiles(${'$'}sources, [string]${'$'}destDir) {
+        if ([string]::IsNullOrWhiteSpace(${'$'}destDir)) { return "Destination path is empty" }
+        ${'$'}destClean = ${'$'}destDir.Trim()
+        if (-not [System.IO.Directory]::Exists(${'$'}destClean)) {
+            [void][System.IO.Directory]::CreateDirectory(${'$'}destClean)
+        }
+        ${'$'}moved = 0
+        ${'$'}failed = 0
+        foreach (${'$'}src in ${'$'}sources) {
+            ${'$'}sPath = ([string]${'$'}src).Trim()
+            if ([string]::IsNullOrWhiteSpace(${'$'}sPath)) { continue }
+            try {
+                ${'$'}leaf = [System.IO.Path]::GetFileName(${'$'}sPath.TrimEnd('\', '/'))
+                if ([string]::IsNullOrWhiteSpace(${'$'}leaf)) { ${'$'}failed++; continue }
+                ${'$'}target = [System.IO.Path]::Combine(${'$'}destClean, ${'$'}leaf)
+                if ([string]::Equals([System.IO.Path]::GetFullPath(${'$'}sPath), [System.IO.Path]::GetFullPath(${'$'}target), [System.StringComparison]::OrdinalIgnoreCase)) {
+                    continue
+                }
+                if ([System.IO.File]::Exists(${'$'}sPath)) {
+                    if ([System.IO.File]::Exists(${'$'}target)) {
+                        ${'$'}stem = [System.IO.Path]::GetFileNameWithoutExtension(${'$'}leaf)
+                        ${'$'}ext = [System.IO.Path]::GetExtension(${'$'}leaf)
+                        ${'$'}n = 1
+                        while ([System.IO.File]::Exists(${'$'}target)) {
+                            ${'$'}target = [System.IO.Path]::Combine(${'$'}destClean, "${'$'}{stem}_${'$'}{n}${'$'}{ext}")
+                            ${'$'}n++
+                        }
+                    }
+                    [System.IO.File]::Move(${'$'}sPath, ${'$'}target)
+                    ${'$'}moved++
+                } elseif ([System.IO.Directory]::Exists(${'$'}sPath)) {
+                    ${'$'}n = 1
+                    while ([System.IO.Directory]::Exists(${'$'}target)) {
+                        ${'$'}target = [System.IO.Path]::Combine(${'$'}destClean, "${'$'}{leaf}_${'$'}{n}")
+                        ${'$'}n++
+                    }
+                    [System.IO.Directory]::Move(${'$'}sPath, ${'$'}target)
+                    ${'$'}moved++
+                } else {
+                    ${'$'}failed++
+                }
+            } catch {
+                ${'$'}failed++
+            }
+        }
+        if (${'$'}failed -eq 0) {
+            return "Moved ${'$'}moved item(s) to ${'$'}destClean"
+        }
+        return "Moved ${'$'}moved item(s), ${'$'}failed failed"
+    }
+
+    function Get-PcBrowserRoots {
+        ${'$'}roots = New-Object System.Collections.ArrayList
+        ${'$'}seen = @{}
+        ${'$'}userHome = [Environment]::GetFolderPath('UserProfile')
+        ${'$'}quick = @(
+            @{ name = "Desktop"; path = [Environment]::GetFolderPath('Desktop') },
+            @{ name = "Documents"; path = [Environment]::GetFolderPath('MyDocuments') },
+            @{ name = "Downloads"; path = (Join-Path ${'$'}userHome "Downloads") },
+            @{ name = "Pictures"; path = [Environment]::GetFolderPath('MyPictures') },
+            @{ name = "Videos"; path = [Environment]::GetFolderPath('MyVideos') },
+            @{ name = "Music"; path = [Environment]::GetFolderPath('MyMusic') }
+        )
+        foreach (${'$'}q in ${'$'}quick) {
+            ${'$'}p = [string]${'$'}q.path
+            if (-not [string]::IsNullOrWhiteSpace(${'$'}p) -and -not ${'$'}seen.ContainsKey(${'$'}p.ToLowerInvariant()) -and [System.IO.Directory]::Exists(${'$'}p)) {
+                ${'$'}seen[${'$'}p.ToLowerInvariant()] = ${'$'}true
+                [void]${'$'}roots.Add(@{ name = [string]${'$'}q.name; path = ${'$'}p })
+            }
+        }
+        try {
+            foreach (${'$'}d in [System.IO.DriveInfo]::GetDrives()) {
+                if (${'$'}d.IsReady) {
+                    ${'$'}dp = ${'$'}d.RootDirectory.FullName
+                    if (-not ${'$'}seen.ContainsKey(${'$'}dp.ToLowerInvariant())) {
+                        ${'$'}seen[${'$'}dp.ToLowerInvariant()] = ${'$'}true
+                        ${'$'}label = if ([string]::IsNullOrWhiteSpace(${'$'}d.VolumeLabel)) { "Drive ${'$'}(${'$'}d.Name.TrimEnd('\'))" } else { "${'$'}(${'$'}d.VolumeLabel) (${'$'}(${'$'}d.Name.TrimEnd('\')))" }
+                        [void]${'$'}roots.Add(@{ name = ${'$'}label; path = ${'$'}dp })
+                    }
+                }
+            }
+        } catch {}
+        return @(${'$'}roots)
+    }
+
+    function Get-PcFileSystemEntries([string]${'$'}targetPath) {
+        ${'$'}roots = @(Get-PcBrowserRoots)
+        ${'$'}entries = New-Object System.Collections.ArrayList
+        ${'$'}cleanPath = if (${'$'}null -eq ${'$'}targetPath) { "" } else { ${'$'}targetPath.Trim() }
+        ${'$'}parentPath = ""
+        ${'$'}err = ""
+
+        if ([string]::IsNullOrWhiteSpace(${'$'}cleanPath)) {
+            foreach (${'$'}r in ${'$'}roots) {
+                [void]${'$'}entries.Add(@{ name = [string]${'$'}r.name; path = [string]${'$'}r.path; isDir = ${'$'}true; sizeBytes = [long]0; modifiedMs = [long]0 })
+            }
+            return @{ t = "fs_entries"; path = ""; parent = ""; entries = @(${'$'}entries); roots = ${'$'}roots; error = "" }
+        }
+
+        try {
+            if (-not [System.IO.Directory]::Exists(${'$'}cleanPath)) {
+                return @{ t = "fs_entries"; path = ${'$'}cleanPath; parent = ""; entries = @(); roots = ${'$'}roots; error = "Folder not found" }
+            }
+            ${'$'}di = New-Object System.IO.DirectoryInfo(${'$'}cleanPath)
+            ${'$'}cleanPath = ${'$'}di.FullName
+            if (${'$'}null -ne ${'$'}di.Parent) { ${'$'}parentPath = ${'$'}di.Parent.FullName }
+
+            ${'$'}dirs = @()
+            try { ${'$'}dirs = @(Get-ChildItem -LiteralPath ${'$'}cleanPath -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 150) } catch {}
+            foreach (${'$'}d in ${'$'}dirs) {
+                ${'$'}modMs = [long]([DateTimeOffset]${'$'}d.LastWriteTimeUtc).ToUnixTimeMilliseconds()
+                [void]${'$'}entries.Add(@{ name = [string]${'$'}d.Name; path = [string]${'$'}d.FullName; isDir = ${'$'}true; sizeBytes = [long]0; modifiedMs = ${'$'}modMs })
+            }
+            ${'$'}files = @()
+            try { ${'$'}files = @(Get-ChildItem -LiteralPath ${'$'}cleanPath -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 200) } catch {}
+            foreach (${'$'}f in ${'$'}files) {
+                ${'$'}modMs = [long]([DateTimeOffset]${'$'}f.LastWriteTimeUtc).ToUnixTimeMilliseconds()
+                [void]${'$'}entries.Add(@{ name = [string]${'$'}f.Name; path = [string]${'$'}f.FullName; isDir = ${'$'}false; sizeBytes = [long]${'$'}f.Length; modifiedMs = ${'$'}modMs })
+            }
+        } catch {
+            ${'$'}err = [string]${'$'}_.Exception.Message
+        }
+        return @{ t = "fs_entries"; path = ${'$'}cleanPath; parent = ${'$'}parentPath; entries = @(${'$'}entries); roots = ${'$'}roots; error = ${'$'}err }
+    }
+
+    function New-PcDirectory([string]${'$'}parentDir, [string]${'$'}folderName) {
+        if ([string]::IsNullOrWhiteSpace(${'$'}parentDir) -or [string]::IsNullOrWhiteSpace(${'$'}folderName)) {
+            return "Invalid folder name"
+        }
+        ${'$'}safeName = ${'$'}folderName.Trim()
+        foreach (${'$'}ch in [System.IO.Path]::GetInvalidFileNameChars()) {
+            ${'$'}safeName = ${'$'}safeName.Replace(${'$'}ch.ToString(), "")
+        }
+        if ([string]::IsNullOrWhiteSpace(${'$'}safeName) -or ${'$'}safeName -eq "." -or ${'$'}safeName -eq "..") {
+            return "Invalid folder name"
+        }
+        try {
+            ${'$'}full = [System.IO.Path]::Combine(${'$'}parentDir.Trim(), ${'$'}safeName)
+            [void][System.IO.Directory]::CreateDirectory(${'$'}full)
+            return "Created folder ${'$'}safeName"
+        } catch {
+            return "Could not create folder: ${'$'}(${'$'}_.Exception.Message)"
+        }
+    }
+
+    function Rename-PcEntry([string]${'$'}sourcePath, [string]${'$'}newName) {
+        if ([string]::IsNullOrWhiteSpace(${'$'}sourcePath) -or [string]::IsNullOrWhiteSpace(${'$'}newName)) {
+            return "Invalid rename input"
+        }
+        ${'$'}safeName = ${'$'}newName.Trim()
+        foreach (${'$'}ch in [System.IO.Path]::GetInvalidFileNameChars()) {
+            ${'$'}safeName = ${'$'}safeName.Replace(${'$'}ch.ToString(), "")
+        }
+        if ([string]::IsNullOrWhiteSpace(${'$'}safeName) -or ${'$'}safeName -eq "." -or ${'$'}safeName -eq "..") {
+            return "Invalid file name"
+        }
+        try {
+            ${'$'}sClean = ${'$'}sourcePath.Trim()
+            ${'$'}parent = [System.IO.Path]::GetDirectoryName(${'$'}sClean.TrimEnd('\', '/'))
+            ${'$'}dest = [System.IO.Path]::Combine(${'$'}parent, ${'$'}safeName)
+            if ([System.IO.File]::Exists(${'$'}sClean)) {
+                [System.IO.File]::Move(${'$'}sClean, ${'$'}dest)
+                return "Renamed to ${'$'}safeName"
+            } elseif ([System.IO.Directory]::Exists(${'$'}sClean)) {
+                [System.IO.Directory]::Move(${'$'}sClean, ${'$'}dest)
+                return "Renamed to ${'$'}safeName"
+            }
+            return "Item not found"
+        } catch {
+            return "Rename failed: ${'$'}(${'$'}_.Exception.Message)"
+        }
+    }
+
+    function Remove-PcEntriesToRecycleBin(${'$'}paths) {
+        ${'$'}deleted = 0
+        ${'$'}failed = 0
+        try { Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop } catch {}
+        foreach (${'$'}p in ${'$'}paths) {
+            ${'$'}sPath = ([string]${'$'}p).Trim()
+            if ([string]::IsNullOrWhiteSpace(${'$'}sPath)) { continue }
+            try {
+                if ([System.IO.File]::Exists(${'$'}sPath)) {
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
+                        ${'$'}sPath,
+                        [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                        [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+                    )
+                    ${'$'}deleted++
+                } elseif ([System.IO.Directory]::Exists(${'$'}sPath)) {
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(
+                        ${'$'}sPath,
+                        [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                        [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin
+                    )
+                    ${'$'}deleted++
+                } else {
+                    ${'$'}failed++
+                }
+            } catch {
+                ${'$'}failed++
+            }
+        }
+        if (${'$'}failed -eq 0) { return "Sent ${'$'}deleted item(s) to Recycle Bin" }
+        return "Recycled ${'$'}deleted item(s), ${'$'}failed failed"
+    }
+
     Write-Host "=========================================================" -ForegroundColor Cyan
     Write-Host "  PulseBeam Remote PC Companion (100% E2EE ChaCha20)" -ForegroundColor Cyan
     Write-Host "  Connecting to ${'$'}{hostIp}:${'$'}{tcpPort} (UDP ${'$'}udpPort)..." -ForegroundColor Gray
@@ -703,16 +1454,23 @@ public static class PbScreenWindow {
                     }
                 } catch {}
 
-                ${'$'}lastCaretState = ${'$'}false
-                ${'$'}lastFocusHwnd = [long]0
+                ${'$'}lastCtxSig = ""
+                ${'$'}lastExplorerSig = ""
                 ${'$'}lastSeq = -1
                 ${'$'}watch = [System.Diagnostics.Stopwatch]::StartNew()
                 ${'$'}lastCheckMs = 0L
+                ${'$'}lastExplorerCheckMs = 0L
                 ${'$'}lastActivityMs = 0L
                 ${'$'}lastUdpHelloMs = 0L
                 ${'$'}lastMirrorMs = 0L
                 ${'$'}udpSeen = ${'$'}false
                 ${'$'}pcMirrorOn = ${'$'}false
+
+                try {
+                    ${'$'}initCtx = Get-ActiveWindowContext
+                    [void](Write-EncryptedJson ${'$'}writer ${'$'}initCtx)
+                    ${'$'}lastCtxSig = "${'$'}(${'$'}initCtx.hwnd)|${'$'}(${'$'}initCtx.focusHwnd)|${'$'}(${'$'}initCtx.title)|${'$'}(${'$'}initCtx.typing)|${'$'}(${'$'}initCtx.text.Length)|${'$'}(${'$'}initCtx.selection)"
+                } catch {}
 
                 while (${'$'}tcp.Connected) {
                     ${'$'}hadIo = ${'$'}false
@@ -792,6 +1550,8 @@ public static class PbScreenWindow {
                                     [PbInput]::MouseWheel([int]${'$'}msg.d, [bool]${'$'}msg.h)
                                 }
                                 "lock" {
+                                    [PbInput]::ReleaseAllButtons()
+                                    [void](Write-EncryptedJson ${'$'}writer @{ t = "btn_state"; leftHeld = ${'$'}false })
                                     Start-Process "rundll32.exe" -ArgumentList "user32.dll,LockWorkStation"
                                 }
                                 "start" {
@@ -812,19 +1572,107 @@ public static class PbScreenWindow {
                                 }
                                 "click" {
                                     switch ("${'$'}(${'$'}msg.btn)_${'$'}(${'$'}msg.action)") {
-                                        "left_click"   { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTUP) }
+                                        "left_click"   {
+                                            [PbInput]::EndLeftHold()
+                                            [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTDOWN)
+                                            [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTUP)
+                                        }
                                         "left_dbl"     {
+                                            [PbInput]::EndLeftHold()
                                             [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTUP)
                                             [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTUP)
                                         }
-                                        "left_down"    { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTDOWN) }
-                                        "left_up"      { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_LEFTUP) }
-                                        "right_click"  { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_RIGHTDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_RIGHTUP) }
-                                        "middle_click" { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_MIDDLEDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_MIDDLEUP) }
+                                        "left_down"        { [PbInput]::BeginLeftHold(${'$'}false) }
+                                        "left_select_down" { [PbInput]::BeginLeftHold(${'$'}false) }
+                                        "left_drag_start"  { [PbInput]::BeginLeftHold(${'$'}true) }
+                                        "left_up"          { [PbInput]::EndLeftHold() }
+                                        "right_click"      { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_RIGHTDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_RIGHTUP) }
+                                        "middle_click"     { [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_MIDDLEDOWN); [PbInput]::MouseButton([PbInput]::MOUSEEVENTF_MIDDLEUP) }
                                     }
                                 }
                                 "text" {
                                     [PbInput]::SendUnicode([string]${'$'}msg.s)
+                                }
+                                "set_text" {
+                                    ${'$'}allowPaste = [bool]${'$'}msg.replace
+                                    ${'$'}silentSync = [bool]${'$'}msg.silent
+                                    if (-not (Set-FocusedUiaText ([string]${'$'}msg.s) ${'$'}allowPaste)) {
+                                        if (-not ${'$'}silentSync) {
+                                            [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = "App uses direct keystroke mode" })
+                                        }
+                                    } elseif (-not ${'$'}silentSync) {
+                                        try {
+                                            ${'$'}ctxNow = Get-ActiveWindowContext
+                                            [void](Write-EncryptedJson ${'$'}writer ${'$'}ctxNow)
+                                        } catch {}
+                                    }
+                                }
+                                "req_ctx" {
+                                    try {
+                                        ${'$'}ctxNow = Get-ActiveWindowContext
+                                        [void](Write-EncryptedJson ${'$'}writer ${'$'}ctxNow)
+                                        ${'$'}expNow = Get-ExplorerSelection
+                                        [void](Write-EncryptedJson ${'$'}writer ${'$'}expNow)
+                                    } catch {}
+                                }
+                                "move_files" {
+                                    ${'$'}resMsg = Move-SelectedPcFiles @(${'$'}msg.sources) ([string]${'$'}msg.dest)
+                                    [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = ${'$'}resMsg })
+                                    try {
+                                        ${'$'}expAfter = Get-ExplorerSelection
+                                        [void](Write-EncryptedJson ${'$'}writer ${'$'}expAfter)
+                                    } catch {}
+                                    if (${'$'}msg.refreshPath) {
+                                        try {
+                                            ${'$'}fsAfter = Get-PcFileSystemEntries ([string]${'$'}msg.refreshPath)
+                                            [void](Write-EncryptedJson ${'$'}writer ${'$'}fsAfter)
+                                        } catch {}
+                                    }
+                                }
+                                "fs_list" {
+                                    try {
+                                        ${'$'}fsRes = Get-PcFileSystemEntries ([string]${'$'}msg.path)
+                                        [void](Write-EncryptedJson ${'$'}writer ${'$'}fsRes)
+                                    } catch {}
+                                }
+                                "fs_mkdir" {
+                                    ${'$'}mkMsg = New-PcDirectory ([string]${'$'}msg.parent) ([string]${'$'}msg.name)
+                                    [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = ${'$'}mkMsg })
+                                    try {
+                                        ${'$'}fsAfter = Get-PcFileSystemEntries ([string]${'$'}msg.parent)
+                                        [void](Write-EncryptedJson ${'$'}writer ${'$'}fsAfter)
+                                    } catch {}
+                                }
+                                "fs_rename" {
+                                    ${'$'}rnMsg = Rename-PcEntry ([string]${'$'}msg.path) ([string]${'$'}msg.newName)
+                                    [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = ${'$'}rnMsg })
+                                    if (${'$'}msg.refreshPath) {
+                                        try {
+                                            ${'$'}fsAfter = Get-PcFileSystemEntries ([string]${'$'}msg.refreshPath)
+                                            [void](Write-EncryptedJson ${'$'}writer ${'$'}fsAfter)
+                                        } catch {}
+                                    }
+                                }
+                                "fs_delete" {
+                                    ${'$'}delMsg = Remove-PcEntriesToRecycleBin @(${'$'}msg.paths)
+                                    [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = ${'$'}delMsg })
+                                    if (${'$'}msg.refreshPath) {
+                                        try {
+                                            ${'$'}fsAfter = Get-PcFileSystemEntries ([string]${'$'}msg.refreshPath)
+                                            [void](Write-EncryptedJson ${'$'}writer ${'$'}fsAfter)
+                                        } catch {}
+                                    }
+                                }
+                                "fs_open" {
+                                    try {
+                                        ${'$'}op = ([string]${'$'}msg.path).Trim()
+                                        if (-not [string]::IsNullOrWhiteSpace(${'$'}op) -and (Test-Path -LiteralPath ${'$'}op)) {
+                                            Start-Process -FilePath ${'$'}op
+                                            [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = "Opened on PC" })
+                                        }
+                                    } catch {
+                                        [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = "Could not open item" })
+                                    }
                                 }
                                 "key" {
                                     Invoke-KeyAction ${'$'}msg
@@ -859,10 +1707,15 @@ public static class PbScreenWindow {
                         break
                     }
 
-                    # 3. Check Windows clipboard & typing caret every ~300ms
+                    # 3. Check held-button timeout, foreground window context, clipboard & Explorer selection
                     ${'$'}nowMs = ${'$'}watch.ElapsedMilliseconds
                     if (${'$'}hadIo) { ${'$'}lastActivityMs = ${'$'}nowMs }
-                    if ((${'$'}nowMs - ${'$'}lastCheckMs) -ge 300) {
+                    if ([PbInput]::ReleaseHeldIfTimedOut(30)) {
+                        [void](Write-EncryptedJson ${'$'}writer @{ t = "btn_state"; leftHeld = ${'$'}false })
+                        [void](Write-EncryptedJson ${'$'}writer @{ t = "ack"; msg = "Auto-released stuck mouse button" })
+                    }
+                    ${'$'}fgDirty = [PbInput]::ConsumeForegroundDirty()
+                    if (${'$'}fgDirty -or (${'$'}nowMs - ${'$'}lastCheckMs) -ge 220) {
                         ${'$'}lastCheckMs = ${'$'}nowMs
                         try {
                             if ([System.Windows.Forms.Clipboard]::ContainsText()) {
@@ -878,12 +1731,26 @@ public static class PbScreenWindow {
                         } catch {}
 
                         try {
-                            ${'$'}caretNow = [PbInput]::IsTypingFocused()
-                            ${'$'}focusHwnd = [PbInput]::GetFocusedHandle()
-                            if (${'$'}caretNow -ne ${'$'}lastCaretState -or (${'$'}focusHwnd -ne ${'$'}lastFocusHwnd)) {
-                                ${'$'}lastCaretState = ${'$'}caretNow
-                                ${'$'}lastFocusHwnd = ${'$'}focusHwnd
-                                if (-not (Write-EncryptedJson ${'$'}writer @{ t = "focus"; typing = ${'$'}caretNow; hwnd = ${'$'}focusHwnd })) {
+                            ${'$'}ctx = Get-ActiveWindowContext
+                            ${'$'}ctxSig = "${'$'}(${'$'}ctx.hwnd)|${'$'}(${'$'}ctx.focusHwnd)|${'$'}(${'$'}ctx.title)|${'$'}(${'$'}ctx.typing)|${'$'}(${'$'}ctx.uiaText)|${'$'}(${'$'}ctx.text.GetHashCode())|${'$'}(${'$'}ctx.selection)"
+                            if (${'$'}fgDirty -or ${'$'}ctxSig -ne ${'$'}lastCtxSig) {
+                                ${'$'}lastCtxSig = ${'$'}ctxSig
+                                if (-not (Write-EncryptedJson ${'$'}writer ${'$'}ctx)) {
+                                    ${'$'}shouldReconnect = ${'$'}true
+                                    break
+                                }
+                            }
+                        } catch {}
+                    }
+
+                    if ((${'$'}nowMs - ${'$'}lastExplorerCheckMs) -ge 650) {
+                        ${'$'}lastExplorerCheckMs = ${'$'}nowMs
+                        try {
+                            ${'$'}exp = Get-ExplorerSelection
+                            ${'$'}expSig = "${'$'}(${'$'}exp.folder)|" + ((${'$'}exp.files | ForEach-Object { ${'$'}_.path }) -join ";")
+                            if (${'$'}expSig -ne ${'$'}lastExplorerSig) {
+                                ${'$'}lastExplorerSig = ${'$'}expSig
+                                if (-not (Write-EncryptedJson ${'$'}writer ${'$'}exp)) {
                                     ${'$'}shouldReconnect = ${'$'}true
                                     break
                                 }
@@ -921,6 +1788,7 @@ public static class PbScreenWindow {
                     throw
                 }
             } finally {
+                try { [PbInput]::ReleaseAllButtons() } catch {}
                 try { if (${'$'}writer) { ${'$'}writer.Dispose() } } catch {}
                 try { if (${'$'}tcp) { ${'$'}tcp.Close() } } catch {}
             }
@@ -935,6 +1803,8 @@ public static class PbScreenWindow {
             Start-Sleep -Seconds 2
         }
     } finally {
+        try { [PbInput]::ReleaseAllButtons() } catch {}
+        try { [PbInput]::StopForegroundHook() } catch {}
         try { [PbScreenWindow]::CloseWindow() } catch {}
         try { ${'$'}udp.Close() } catch {}
     }

@@ -807,13 +807,32 @@ fun SharedFileCard(
 @Composable
 fun ReceivedFileCard(
     item: ReceivedFileItem,
-    onOpenFile: () -> Unit
+    onOpenFile: () -> Unit,
+    selected: Boolean = false,
+    selectionMode: Boolean = false,
+    onToggleSelect: () -> Unit = {}
 ) {
     Card(
+        onClick = { if (selectionMode) onToggleSelect() else onOpenFile() },
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("received_card_${item.id}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -822,8 +841,14 @@ fun ReceivedFileCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                androidx.compose.material3.Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.testTag("select_received_${item.id}")
+                )
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -852,19 +877,21 @@ fun ReceivedFileCard(
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = onOpenFile,
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("open_received_${item.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open")
+                if (!selectionMode) {
+                    FilledTonalButton(
+                        onClick = onOpenFile,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("open_received_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open")
+                    }
                 }
             }
 

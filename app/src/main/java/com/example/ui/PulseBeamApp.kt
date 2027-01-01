@@ -401,6 +401,7 @@ fun PulseBeamApp(viewModel: MainViewModel) {
                             onMouseDelta = { dx, dy, dt -> viewModel.sendMouseDelta(dx, dy, dt) },
                             onResetPointer = { viewModel.resetPointerEngine() },
                             onScroll = { delta, horiz -> viewModel.sendScroll(delta, horiz) },
+                            onScrollDelta = { dx, dy -> viewModel.sendScrollDelta(dx, dy) },
                             onClick = { btn, act -> viewModel.sendMouseClick(btn, act) },
                             onSendText = { text -> viewModel.sendRemoteText(text) },
                             onSendKey = { code, mods -> viewModel.sendRemoteKey(code, mods) },
@@ -419,6 +420,39 @@ fun PulseBeamApp(viewModel: MainViewModel) {
                             onAutoKeyboardChanged = { viewModel.setAutoKeyboardOnFocus(it) },
                             onDynamicClipboardChanged = { viewModel.setDynamicClipboardSync(it) },
                             onClearPcTypingSignal = { viewModel.clearPcTypingSignal() },
+                            onMovePcFiles = { sources, dest, refreshPath ->
+                                viewModel.movePcFiles(sources, dest, refreshPath)
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Moving ${sources.size} item(s) to $dest…")
+                                }
+                            },
+                            onRequestWindowContextRefresh = { viewModel.requestWindowContextRefresh() },
+                            onPushWindowText = { text, replace, silent ->
+                                viewModel.setFocusedWindowText(text, replace, silent)
+                                if (!silent) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Synced text to active Windows app")
+                                    }
+                                }
+                            },
+                            onInstantLiveTypingChanged = { viewModel.setInstantLiveTyping(it) },
+                            onListPcDirectory = { path -> viewModel.listPcDirectory(path) },
+                            onCreatePcFolder = { parent, name -> viewModel.createPcFolder(parent, name) },
+                            onRenamePcEntry = { path, newName, refreshPath ->
+                                viewModel.renamePcEntry(path, newName, refreshPath)
+                            },
+                            onDeletePcEntries = { paths, refreshPath ->
+                                viewModel.deletePcEntries(paths, refreshPath)
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Moving ${paths.size} item(s) to Recycle Bin…")
+                                }
+                            },
+                            onOpenPcEntry = { path -> viewModel.openPcEntry(path) },
+                            onPresetSelected = { preset -> viewModel.applyPointerPreset(preset) },
+                            onAccelerationChanged = { viewModel.setRemoteAcceleration(it) },
+                            onScrollSpeedChanged = { viewModel.setRemoteScrollSpeed(it) },
+                            onHapticsChanged = { viewModel.setRemoteHapticsEnabled(it) },
+                            onCopyToPhone = copyValue,
                             onLockPc = { viewModel.lockPc() },
                             onOpenStartMenu = { viewModel.openStartMenu() },
                             onToggleScreenShareToPc = {
@@ -475,7 +509,19 @@ fun PulseBeamApp(viewModel: MainViewModel) {
                         PulseTab.RECEIVED -> ReceivedScreen(
                             receivedFiles = receivedFiles,
                             onOpenFile = openReceivedFile,
-                            onClearHistory = { viewModel.clearReceivedHistory() }
+                            onClearHistory = { viewModel.clearReceivedHistory() },
+                            onMoveSelectedFiles = { ids, destination ->
+                                viewModel.moveReceivedFiles(ids, destination) { moved, failed ->
+                                    coroutineScope.launch {
+                                        val msg = if (failed == 0) {
+                                            "Moved $moved file(s) to Downloads/$destination"
+                                        } else {
+                                            "Moved $moved file(s), $failed failed"
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                }
+                            }
                         )
 
                         PulseTab.SHIELD -> ShieldScreen(

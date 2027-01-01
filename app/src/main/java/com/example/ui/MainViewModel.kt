@@ -10,6 +10,7 @@ import com.example.model.HotspotStatus
 import com.example.model.ReceivedFileItem
 import com.example.model.SessionSettings
 import com.example.model.SharedFileItem
+import com.example.remote.PointerPreset
 import com.example.remote.RemoteAppShortcut
 import com.example.remote.RemoteSessionState
 import com.example.service.TransferSessionManager
@@ -46,6 +47,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearReceivedHistory() = manager.clearReceivedHistory()
 
+    fun moveReceivedFiles(ids: Set<String>, destinationSubfolder: String, onComplete: (Int, Int) -> Unit = { _, _ -> }) =
+        manager.moveReceivedFiles(ids, destinationSubfolder, onComplete)
+
     fun updateAutoOffMinutes(minutes: Int) = manager.updateAutoOffMinutes(minutes)
 
     fun updateRequirePin(requirePin: Boolean) = manager.updateRequirePin(requirePin)
@@ -59,6 +63,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendMouseDelta(rawDxPx: Float, rawDyPx: Float, dtMs: Long) =
         manager.sendMouseDelta(rawDxPx, rawDyPx, dtMs)
 
+    fun sendScrollDelta(rawDxPx: Float, rawDyPx: Float) =
+        manager.sendScrollDelta(rawDxPx, rawDyPx)
+
     fun resetPointerEngine() = manager.resetPointerEngine()
 
     fun sendScroll(wheelDelta: Int, horizontal: Boolean = false) =
@@ -68,6 +75,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         manager.sendMouseClick(button, action)
 
     fun sendRemoteText(text: String) = manager.sendRemoteText(text)
+
+    fun setFocusedWindowText(text: String, replace: Boolean = false, silent: Boolean = false) =
+        manager.setFocusedWindowText(text, replace, silent)
+
+    fun requestWindowContextRefresh() = manager.requestWindowContextRefresh()
+
+    fun movePcFiles(sources: List<String>, destination: String, refreshPath: String? = null) =
+        manager.movePcFiles(sources, destination, refreshPath)
+
+    fun listPcDirectory(path: String = "") = manager.listPcDirectory(path)
+
+    fun createPcFolder(parent: String, name: String) = manager.createPcFolder(parent, name)
+
+    fun renamePcEntry(path: String, newName: String, refreshPath: String? = null) =
+        manager.renamePcEntry(path, newName, refreshPath)
+
+    fun deletePcEntries(paths: List<String>, refreshPath: String? = null) =
+        manager.deletePcEntries(paths, refreshPath)
+
+    fun openPcEntry(path: String) = manager.openPcEntry(path)
 
     fun sendRemoteKey(vkCode: Int, modifiers: List<String> = emptyList()) =
         manager.sendRemoteKey(vkCode, modifiers)
@@ -85,9 +112,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDynamicScreenSync(enabled: Boolean) = manager.setDynamicScreenSync(enabled)
 
+    fun applyPointerPreset(preset: PointerPreset) = manager.applyPointerPreset(preset)
+
     fun setRemoteSensitivity(value: Float) = manager.setRemoteSensitivity(value)
 
+    fun setRemoteAcceleration(value: Float) = manager.setRemoteAcceleration(value)
+
+    fun setRemoteScrollSpeed(value: Float) = manager.setRemoteScrollSpeed(value)
+
+    fun setRemoteHapticsEnabled(enabled: Boolean) = manager.setRemoteHapticsEnabled(enabled)
+
     fun setAutoKeyboardOnFocus(enabled: Boolean) = manager.setAutoKeyboardOnFocus(enabled)
+
+    fun setInstantLiveTyping(enabled: Boolean) = manager.setInstantLiveTyping(enabled)
 
     fun setDynamicClipboardSync(enabled: Boolean) = manager.setDynamicClipboardSync(enabled)
 

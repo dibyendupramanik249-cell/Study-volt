@@ -25,9 +25,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -42,14 +39,20 @@ import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardHide
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Search
@@ -61,8 +64,10 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -77,9 +82,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -94,27 +101,30 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.HotspotStatus
+import com.example.remote.LiveSyncAction
+import com.example.remote.LiveTextSyncEngine
+import com.example.remote.PointerPreset
 import com.example.remote.RemoteAppShortcut
 import com.example.remote.RemoteClientStatus
 import com.example.remote.RemoteSessionState
-import com.example.ui.theme.MonoFontFamily
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.roundToInt
-
-private const val KEYBOARD_SENTINEL = "\u200B"
 
 @Composable
 fun RemoteScreen(
@@ -125,6 +135,7 @@ fun RemoteScreen(
     onMouseDelta: (dxPx: Float, dyPx: Float, dtMs: Long) -> Unit,
     onResetPointer: () -> Unit,
     onScroll: (wheelDelta: Int, horizontal: Boolean) -> Unit,
+    onScrollDelta: (dxPx: Float, dyPx: Float) -> Unit = { _, _ -> },
     onClick: (button: String, action: String) -> Unit,
     onSendText: (String) -> Unit,
     onSendKey: (vkCode: Int, modifiers: List<String>) -> Unit,
@@ -134,6 +145,20 @@ fun RemoteScreen(
     onAutoKeyboardChanged: (Boolean) -> Unit,
     onDynamicClipboardChanged: (Boolean) -> Unit,
     onClearPcTypingSignal: () -> Unit,
+    onMovePcFiles: (sources: List<String>, destination: String, refreshPath: String?) -> Unit = { _, _, _ -> },
+    onRequestWindowContextRefresh: () -> Unit = {},
+    onPushWindowText: (text: String, replace: Boolean, silent: Boolean) -> Unit = { _, _, _ -> },
+    onInstantLiveTypingChanged: (Boolean) -> Unit = {},
+    onListPcDirectory: (path: String) -> Unit = {},
+    onCreatePcFolder: (parent: String, name: String) -> Unit = { _, _ -> },
+    onRenamePcEntry: (path: String, newName: String, refreshPath: String?) -> Unit = { _, _, _ -> },
+    onDeletePcEntries: (paths: List<String>, refreshPath: String?) -> Unit = { _, _ -> },
+    onOpenPcEntry: (path: String) -> Unit = {},
+    onPresetSelected: (PointerPreset) -> Unit = {},
+    onAccelerationChanged: (Float) -> Unit = {},
+    onScrollSpeedChanged: (Float) -> Unit = {},
+    onHapticsChanged: (Boolean) -> Unit = {},
+    onCopyToPhone: (label: String, text: String) -> Unit = { _, _ -> },
     onLockPc: () -> Unit = {},
     onOpenStartMenu: () -> Unit = {},
     onToggleScreenShareToPc: () -> Unit = {},
@@ -141,33 +166,246 @@ fun RemoteScreen(
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     val focusRequester = remember { FocusRequester() }
     var keyboardActive by remember { mutableStateOf(false) }
     var dragLockActive by remember { mutableStateOf(false) }
     var selectTextMode by remember { mutableStateOf(false) }
+    var showMovePcDialog by remember { mutableStateOf(false) }
+    var showEditorDialog by remember { mutableStateOf(false) }
+    var showPcBrowserDialog by remember { mutableStateOf(false) }
+    var showFullscreenLiveView by remember { mutableStateOf(false) }
     var appSearchQuery by remember { mutableStateOf("") }
     var customCommand by remember { mutableStateOf("") }
-    var typedPreview by remember { mutableStateOf("") }
-    var imeBuffer by remember {
-        mutableStateOf(TextFieldValue(KEYBOARD_SENTINEL, selection = TextRange(1)))
+    val activeWindow = remoteState.activeWindow
+    val currentContextKey = activeWindow.contextKey
+    val draftBuffersByWindow = remember { mutableStateMapOf<String, String>() }
+    var trackedContextKey by remember { mutableStateOf(currentContextKey) }
+    var editorValue by remember { mutableStateOf(TextFieldValue("")) }
+    var lastLocalEditMs by remember { mutableStateOf(0L) }
+    var lastTransmitLabel by remember { mutableStateOf("") }
+
+    val tapHaptic: () -> Unit = {
+        if (remoteState.hapticsEnabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val strongHaptic: () -> Unit = {
+        if (remoteState.hapticsEnabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
-    val openAndroidKeyboard = {
+    val openAndroidKeyboard: () -> Unit = {
         keyboardActive = true
+        onRequestWindowContextRefresh()
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
     }
 
     val closeAndroidKeyboard = {
         keyboardActive = false
-        typedPreview = ""
         keyboardController?.hide()
         onClearPcTypingSignal()
     }
 
-    LaunchedEffect(remoteState.focusedWindowHandle) {
-        typedPreview = ""
-        imeBuffer = TextFieldValue(KEYBOARD_SENTINEL, selection = TextRange(1))
+    val toggleDragLock = {
+        if (remoteState.status == RemoteClientStatus.CONNECTED) {
+            strongHaptic()
+            if (dragLockActive) {
+                dragLockActive = false
+                onClick("left", "up")
+            } else {
+                if (selectTextMode) {
+                    selectTextMode = false
+                    onClick("left", "up")
+                }
+                dragLockActive = true
+                onClick("left", "drag_start")
+            }
+        }
+    }
+
+    val toggleSelectMode = {
+        if (remoteState.status == RemoteClientStatus.CONNECTED) {
+            strongHaptic()
+            if (selectTextMode) {
+                selectTextMode = false
+                onClick("left", "up")
+            } else {
+                if (dragLockActive) {
+                    dragLockActive = false
+                    onClick("left", "up")
+                }
+                selectTextMode = true
+                onClick("left", "select_down")
+            }
+        }
+    }
+
+    val handleThreeFingerGesture: (String) -> Unit = { gesture ->
+        if (remoteState.status == RemoteClientStatus.CONNECTED) {
+            strongHaptic()
+            when (gesture) {
+                "swipe_left" -> onSendKey(0x27, listOf("win", "ctrl"))   // Next virtual desktop
+                "swipe_right" -> onSendKey(0x25, listOf("win", "ctrl"))  // Previous virtual desktop
+                "swipe_up" -> onSendKey(0x09, listOf("win"))             // Task View (Win+Tab)
+                "swipe_down" -> onSendKey(0x44, listOf("win"))           // Show Desktop (Win+D)
+                "tap" -> onSendKey(0x09, listOf("alt"))                  // Alt+Tab
+            }
+        }
+    }
+
+    val openPcBrowser: () -> Unit = {
+        showPcBrowserDialog = true
+        onListPcDirectory(remoteState.pcFileBrowser.currentPath)
+    }
+
+    val pcBitmap = remember(remoteState.pcScreenFrameSeq) {
+        remoteState.pcScreenFrameJpeg?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+
+    // Automatically clear stuck hold pills on disconnect or Windows auto-release
+    LaunchedEffect(remoteState.status, remoteState.leftButtonHeld) {
+        if (remoteState.status != RemoteClientStatus.CONNECTED) {
+            dragLockActive = false
+            selectTextMode = false
+            showMovePcDialog = false
+            showFullscreenLiveView = false
+        } else if (!remoteState.leftButtonHeld && (dragLockActive || selectTextMode)) {
+            dragLockActive = false
+            selectTextMode = false
+        }
+    }
+
+    // Isolate and swap the Android draft buffer whenever active Windows app/document changes
+    LaunchedEffect(currentContextKey) {
+        if (trackedContextKey != currentContextKey) {
+            draftBuffersByWindow[trackedContextKey] = if (activeWindow.isPassword) "" else editorValue.text
+            trackedContextKey = currentContextKey
+            val swapped = when {
+                activeWindow.isPassword -> ""
+                activeWindow.supportsUiaText && activeWindow.editorText.isNotEmpty() ->
+                    LiveTextSyncEngine.normalizeLineEndings(activeWindow.editorText)
+                else -> draftBuffersByWindow[currentContextKey].orEmpty()
+            }
+            editorValue = TextFieldValue(swapped, selection = TextRange(swapped.length))
+            lastLocalEditMs = 0L
+            lastTransmitLabel = ""
+        }
+    }
+
+    // Keep synced UIA editor updated for the active window without overwriting rapid local typing
+    LaunchedEffect(currentContextKey, activeWindow.editorText, activeWindow.supportsUiaText, activeWindow.isPassword) {
+        if (activeWindow.isPassword) {
+            editorValue = TextFieldValue("")
+            return@LaunchedEffect
+        }
+        val shouldSync = LiveTextSyncEngine.shouldAcceptRemoteSnapshot(
+            localText = editorValue.text,
+            remoteText = activeWindow.editorText,
+            nowMs = System.currentTimeMillis(),
+            lastLocalEditMs = lastLocalEditMs,
+            isPassword = activeWindow.isPassword,
+            supportsUiaText = activeWindow.supportsUiaText
+        )
+        if (shouldSync) {
+            val remoteNorm = LiveTextSyncEngine.normalizeLineEndings(activeWindow.editorText)
+            val nextCursor = editorValue.selection.end.coerceIn(0, remoteNorm.length)
+            editorValue = TextFieldValue(remoteNorm, selection = TextRange(nextCursor))
+            draftBuffersByWindow[currentContextKey] = remoteNorm
+            lastTransmitLabel = "Synced from ${activeWindow.appName.ifBlank { "PC" }}"
+        }
+    }
+
+    val handleEditorValueChange: (TextFieldValue) -> Unit = { updated ->
+        val previousText = editorValue.text
+        val nextText = LiveTextSyncEngine.normalizeLineEndings(updated.text)
+        val clampedCursor = TextRange(
+            updated.selection.start.coerceIn(0, nextText.length),
+            updated.selection.end.coerceIn(0, nextText.length)
+        )
+        editorValue = updated.copy(text = nextText, selection = clampedCursor)
+        if (!activeWindow.isPassword) {
+            draftBuffersByWindow[currentContextKey] = nextText
+        }
+
+        if (remoteState.status == RemoteClientStatus.CONNECTED &&
+            remoteState.instantLiveTyping &&
+            previousText != nextText
+        ) {
+            lastLocalEditMs = System.currentTimeMillis()
+            when (
+                val action = LiveTextSyncEngine.planTransmission(
+                    previous = previousText,
+                    next = nextText,
+                    supportsUiaText = activeWindow.supportsUiaText,
+                    isPassword = activeWindow.isPassword,
+                    isReadOnly = activeWindow.isReadOnly,
+                    isTruncated = activeWindow.textTruncated
+                )
+            ) {
+                LiveSyncAction.None -> Unit
+                is LiveSyncAction.KeystrokePatch -> {
+                    repeat(action.backspaces) {
+                        onSendKey(0x08, emptyList())
+                    }
+                    if (action.textToType.isNotEmpty()) {
+                        val lines = LiveTextSyncEngine.splitIntoKeystrokeLines(action.textToType)
+                        lines.forEachIndexed { idx, segment ->
+                            if (segment.isNotEmpty()) onSendText(segment)
+                            if (idx < lines.lastIndex) onSendKey(0x0D, emptyList())
+                        }
+                    }
+                    lastTransmitLabel = if (activeWindow.isPassword) {
+                        "Private streaming active"
+                    } else {
+                        "Sent instantly"
+                    }
+                }
+                is LiveSyncAction.ReplaceAll -> {
+                    onPushWindowText(action.fullText, action.allowPasteFallback, true)
+                    lastTransmitLabel = "Live synced full text"
+                }
+            }
+        }
+    }
+
+    val handlePullLatestFromPc: () -> Unit = {
+        lastLocalEditMs = 0L
+        lastTransmitLabel = "Pulling latest…"
+        onRequestWindowContextRefresh()
+    }
+
+    val handlePushFullText: (String) -> Unit = { fullText ->
+        tapHaptic()
+        lastLocalEditMs = System.currentTimeMillis()
+        onPushWindowText(fullText, true, false)
+        lastTransmitLabel = "Pushed full text"
+    }
+
+    val handleClearEditor: () -> Unit = {
+        tapHaptic()
+        if (remoteState.status == RemoteClientStatus.CONNECTED &&
+            remoteState.instantLiveTyping &&
+            !activeWindow.isPassword &&
+            !activeWindow.isReadOnly &&
+            !activeWindow.textTruncated
+        ) {
+            lastLocalEditMs = System.currentTimeMillis()
+            if (activeWindow.supportsUiaText) {
+                onPushWindowText("", true, true)
+            } else {
+                repeat(editorValue.text.length.coerceAtMost(LiveTextSyncEngine.MAX_INSTANT_BACKSPACES)) {
+                    onSendKey(0x08, emptyList())
+                }
+            }
+            lastTransmitLabel = "Cleared"
+        }
+        editorValue = TextFieldValue("")
+        draftBuffersByWindow[currentContextKey] = ""
     }
 
     LaunchedEffect(remoteState.pcTypingFocusDetected, remoteState.autoKeyboardOnFocus) {
@@ -175,11 +413,77 @@ fun RemoteScreen(
             remoteState.pcTypingFocusDetected &&
             remoteState.status == RemoteClientStatus.CONNECTED
         ) {
-            typedPreview = ""
             keyboardActive = true
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         }
+    }
+
+    if (showMovePcDialog && remoteState.explorerSelection.selectedFiles.isNotEmpty()) {
+        PcDestinationPickerDialog(
+            title = "Move ${remoteState.explorerSelection.selectedFiles.size} PC item(s)",
+            subtitle = remoteState.explorerSelection.selectedFiles.joinToString(", ") { it.name },
+            currentPath = remoteState.explorerSelection.currentFolder,
+            quickRoots = remoteState.explorerSelection.quickFolders,
+            onDismiss = { showMovePcDialog = false },
+            onConfirm = { destination ->
+                val sources = remoteState.explorerSelection.selectedFiles.map { it.path }
+                showMovePcDialog = false
+                onMovePcFiles(sources, destination, null)
+            }
+        )
+    }
+
+    if (showEditorDialog) {
+        ActiveWindowEditorDialog(
+            activeWindow = activeWindow,
+            appIcon = iconForRemoteApp(activeWindow.processName),
+            editorValue = editorValue,
+            isConnected = remoteState.status == RemoteClientStatus.CONNECTED,
+            instantLiveTyping = remoteState.instantLiveTyping,
+            lastTransmitLabel = lastTransmitLabel,
+            onDismiss = { showEditorDialog = false },
+            onValueChange = handleEditorValueChange,
+            onInstantLiveTypingChanged = onInstantLiveTypingChanged,
+            onPullLatest = handlePullLatestFromPc,
+            onPushFullText = handlePushFullText,
+            onSendKey = onSendKey,
+            onCopyToPhone = { text -> onCopyToPhone("Editor text", text) },
+            onClearEditor = handleClearEditor
+        )
+    }
+
+    if (showPcBrowserDialog) {
+        PcFileBrowserDialog(
+            browserState = remoteState.pcFileBrowser,
+            isConnected = remoteState.status == RemoteClientStatus.CONNECTED,
+            onDismiss = { showPcBrowserDialog = false },
+            onNavigate = onListPcDirectory,
+            onCreateFolder = onCreatePcFolder,
+            onRenameEntry = onRenamePcEntry,
+            onMoveEntries = onMovePcFiles,
+            onDeleteEntries = onDeletePcEntries,
+            onOpenEntry = onOpenPcEntry
+        )
+    }
+
+    if (showFullscreenLiveView && pcBitmap != null) {
+        FullscreenLiveViewDialog(
+            pcBitmap = pcBitmap,
+            isConnected = remoteState.status == RemoteClientStatus.CONNECTED,
+            dragLockActive = dragLockActive,
+            selectTextMode = selectTextMode,
+            onDismiss = { showFullscreenLiveView = false },
+            onToggleDrag = toggleDragLock,
+            onToggleSelect = toggleSelectMode,
+            onOpenKeyboard = openAndroidKeyboard,
+            onMouseDelta = onMouseDelta,
+            onResetPointer = onResetPointer,
+            onClick = { btn, act ->
+                tapHaptic()
+                onClick(btn, act)
+            }
+        )
     }
 
     LazyColumn(
@@ -247,25 +551,40 @@ fun RemoteScreen(
                         FilledTonalButton(
                             onClick = onOpenStartMenu,
                             enabled = remoteState.status == RemoteClientStatus.CONNECTED,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("remote_start_button")
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start Search")
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Start", maxLines = 1, softWrap = false)
+                        }
+                        FilledTonalButton(
+                            onClick = openPcBrowser,
+                            enabled = remoteState.status == RemoteClientStatus.CONNECTED,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(48.dp)
+                                .testTag("browse_pc_files_button")
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PC Files", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onLockPc,
                             enabled = remoteState.status == RemoteClientStatus.CONNECTED,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("remote_lock_pc_button")
                         ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Lock PC")
+                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Lock", maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -410,17 +729,28 @@ fun RemoteScreen(
                             )
                         }
                         Text(
-                            text = "1-tap: Left • 2-tap: Right • 2-finger: Scroll",
+                            text = "1-tap Click • 2-finger Scroll/Right • 3-finger Desktop/Alt+Tab",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(start = 8.dp)
                         )
                     }
 
                     val dotColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                    val padBorderColor = when {
+                        dragLockActive -> MaterialTheme.colorScheme.primary
+                        selectTextMode -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    }
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(
+                            width = if (dragLockActive || selectTextMode) 2.dp else 1.dp,
+                            color = padBorderColor
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(250.dp)
@@ -428,12 +758,15 @@ fun RemoteScreen(
                             .testTag("remote_trackpad_surface")
                             .remotePointerSurface(
                                 enabled = remoteState.status == RemoteClientStatus.CONNECTED,
-                                selectTextMode = selectTextMode,
-                                dragLockActive = dragLockActive,
+                                holdModeActive = dragLockActive || selectTextMode,
                                 onResetPointer = onResetPointer,
                                 onMouseDelta = onMouseDelta,
-                                onScroll = onScroll,
-                                onClick = onClick
+                                onScrollDelta = onScrollDelta,
+                                onClick = { btn, act ->
+                                    if (act == "drag_start") strongHaptic() else tapHaptic()
+                                    onClick(btn, act)
+                                },
+                                onThreeFingerGesture = handleThreeFingerGesture
                             )
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -456,18 +789,65 @@ fun RemoteScreen(
 
                             if (dragLockActive) {
                                 Surface(
+                                    onClick = { toggleDragLock() },
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(12.dp)
+                                        .testTag("drag_hold_badge")
                                 ) {
-                                    Text(
-                                        text = "DRAG LOCKED",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.OpenWith,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "DRAG HELD • TAP TO DROP",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else if (selectTextMode) {
+                                Surface(
+                                    onClick = { toggleSelectMode() },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(12.dp)
+                                        .testTag("select_hold_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.TextFields,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "SELECTING • TAP TO RELEASE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiary,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
 
@@ -494,78 +874,216 @@ fun RemoteScreen(
                         }
                     }
 
-                    // Ergonomic Left / Drag / Right / Keyboard bar
+                    // Balanced single-line Left Click / Drag / Select / Right Click row
+                    val isConnected = remoteState.status == RemoteClientStatus.CONNECTED
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledTonalButton(
-                            onClick = { onClick("left", "click") },
-                            enabled = remoteState.status == RemoteClientStatus.CONNECTED,
+                            onClick = {
+                                tapHaptic()
+                                if (dragLockActive) dragLockActive = false
+                                if (selectTextMode) selectTextMode = false
+                                onClick("left", "click")
+                            },
+                            enabled = isConnected,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1.08f)
                                 .height(48.dp)
                                 .testTag("mouse_left_click_button")
                         ) {
-                            Text("Left Click")
+                            Text(
+                                text = "Left Click",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        FilterChip(
-                            selected = dragLockActive,
-                            onClick = {
-                                if (remoteState.status == RemoteClientStatus.CONNECTED) {
-                                    dragLockActive = !dragLockActive
-                                    onClick("left", if (dragLockActive) "down" else "up")
-                                }
-                            },
-                            label = { Text("Drag") },
+
+                        TrackpadHoldPill(
+                            label = "Drag",
+                            icon = Icons.Rounded.OpenWith,
+                            active = dragLockActive,
+                            enabled = isConnected,
+                            activeContainerColor = MaterialTheme.colorScheme.primary,
+                            activeContentColor = MaterialTheme.colorScheme.onPrimary,
+                            onClick = { toggleDragLock() },
                             modifier = Modifier
+                                .weight(0.86f)
                                 .height(48.dp)
                                 .testTag("mouse_drag_lock_chip")
                         )
-                        FilterChip(
-                            selected = selectTextMode,
-                            onClick = {
-                                if (remoteState.status == RemoteClientStatus.CONNECTED) {
-                                    selectTextMode = !selectTextMode
-                                }
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.TextFields, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Select") },
+
+                        TrackpadHoldPill(
+                            label = "Select",
+                            icon = Icons.Rounded.TextFields,
+                            active = selectTextMode,
+                            enabled = isConnected,
+                            activeContainerColor = MaterialTheme.colorScheme.tertiary,
+                            activeContentColor = MaterialTheme.colorScheme.onTertiary,
+                            onClick = { toggleSelectMode() },
                             modifier = Modifier
+                                .weight(0.96f)
                                 .height(48.dp)
                                 .testTag("select_text_mode_chip")
                         )
+
                         FilledTonalButton(
-                            onClick = { onClick("right", "click") },
-                            enabled = remoteState.status == RemoteClientStatus.CONNECTED,
+                            onClick = {
+                                tapHaptic()
+                                onClick("right", "click")
+                            },
+                            enabled = isConnected,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1.10f)
                                 .height(48.dp)
                                 .testTag("mouse_right_click_button")
                         ) {
-                            Text("Right Click")
+                            Text(
+                                text = "Right Click",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    AnimatedVisibility(visible = selectTextMode && remoteState.status == RemoteClientStatus.CONNECTED) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    // Active Drag-Lock status bar
+                    AnimatedVisibility(visible = dragLockActive && isConnected) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Drag on touchpad to select text area, then copy:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilledTonalButton(
-                                onClick = { onSendKey(0x43, listOf("ctrl")) },
-                                modifier = Modifier.testTag("copy_selected_text_button")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Copy Selection")
+                                Text(
+                                    text = "Left button held for drag. Reposition across multiple swipes, then tap Drop.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = { toggleDragLock() },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("drop_drag_button")
+                                ) {
+                                    Text("Drop", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Text-Selection Hold status bar
+                    AnimatedVisibility(visible = selectTextMode && isConnected) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Holding mouse down to select text. Copy or release when done.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        onSendKey(0x43, listOf("ctrl"))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("copy_selected_text_button")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { toggleSelectMode() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("release_select_button")
+                                ) {
+                                    Text("Done", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+
+                    // Contextual Explorer "Move" bar whenever 1+ files are selected on Windows
+                    val selectedPcFiles = remoteState.explorerSelection.selectedFiles
+                    AnimatedVisibility(visible = isConnected && selectedPcFiles.isNotEmpty()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pc_explorer_move_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${selectedPcFiles.size} selected in Explorer",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = selectedPcFiles.joinToString(", ") { it.name },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = { showMovePcDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .testTag("pc_move_files_button")
+                                ) {
+                                    Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Move", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -590,109 +1108,50 @@ fun RemoteScreen(
                                 contentDescription = null
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(if (keyboardActive) "Hide Android Keyboard" else "Type with Android Keyboard")
+                            Text(
+                                text = if (keyboardActive) "Hide Android Keyboard" else "Type with Android Keyboard",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    AnimatedVisibility(visible = keyboardActive || remoteState.pcTypingFocusDetected) {
+                    // Context-Aware Multi-Line Live Synced Editor with Instant Transmission
+                    AnimatedVisibility(visible = keyboardActive || remoteState.pcTypingFocusDetected || (isConnected && activeWindow.appName.isNotBlank())) {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (remoteState.pcTypingFocusDetected || (isConnected && remoteState.instantLiveTyping)) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("active_window_typing_panel")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Keyboard,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (typedPreview.isEmpty()) {
-                                        Text(
-                                            text = "Keyboard live — type directly to Windows…",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else {
-                                        Text(
-                                            text = typedPreview.takeLast(36),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFontFamily),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    BasicTextField(
-                                        value = imeBuffer,
-                                        onValueChange = { updated ->
-                                            val text = updated.text
-                                            when {
-                                                text.isEmpty() -> {
-                                                    onSendKey(0x08, emptyList()) // VK_BACK
-                                                    if (typedPreview.isNotEmpty()) {
-                                                        typedPreview = typedPreview.dropLast(1)
-                                                    }
-                                                }
-                                                text.startsWith(KEYBOARD_SENTINEL) -> {
-                                                    val inserted = text.removePrefix(KEYBOARD_SENTINEL)
-                                                    if (inserted.isNotEmpty()) {
-                                                        if (inserted.contains('\n')) {
-                                                            val parts = inserted.split('\n')
-                                                            parts.forEachIndexed { i, part ->
-                                                                if (part.isNotEmpty()) onSendText(part)
-                                                                if (i < parts.lastIndex) onSendKey(0x0D, emptyList())
-                                                            }
-                                                        } else {
-                                                            onSendText(inserted)
-                                                        }
-                                                        typedPreview += inserted.replace('\n', ' ')
-                                                    }
-                                                }
-                                                else -> {
-                                                    val cleaned = text.replace(KEYBOARD_SENTINEL, "")
-                                                    if (cleaned.isNotEmpty()) {
-                                                        onSendText(cleaned)
-                                                        typedPreview += cleaned
-                                                    }
-                                                }
-                                            }
-                                            imeBuffer = TextFieldValue(KEYBOARD_SENTINEL, selection = TextRange(1))
-                                        },
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                        keyboardActions = KeyboardActions(
-                                            onSend = {
-                                                onSendKey(0x0D, emptyList())
-                                                typedPreview = ""
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(focusRequester)
-                                            .testTag("live_keyboard_input")
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        onSendKey(0x0D, emptyList())
-                                        typedPreview = ""
-                                    },
-                                    modifier = Modifier.testTag("keyboard_enter_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                                        contentDescription = "Send Enter key"
-                                    )
-                                }
-                            }
+                            LiveSyncedEditorContent(
+                                activeWindow = activeWindow,
+                                appIcon = iconForRemoteApp(activeWindow.processName),
+                                editorValue = editorValue,
+                                isConnected = isConnected,
+                                instantLiveTyping = remoteState.instantLiveTyping,
+                                lastTransmitLabel = lastTransmitLabel,
+                                isExpanded = false,
+                                focusRequester = focusRequester,
+                                onValueChange = handleEditorValueChange,
+                                onInstantLiveTypingChanged = onInstantLiveTypingChanged,
+                                onPullLatest = handlePullLatestFromPc,
+                                onPushFullText = handlePushFullText,
+                                onSendKey = onSendKey,
+                                onCopyToPhone = { text -> onCopyToPhone("Editor text", text) },
+                                onClearEditor = handleClearEditor,
+                                onExpand = { showEditorDialog = true },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
                         }
                     }
 
@@ -831,13 +1290,8 @@ fun RemoteScreen(
                         )
                     }
 
-                    val pcBitmap = remember(remoteState.pcScreenFrameSeq) {
-                        remoteState.pcScreenFrameJpeg?.let { bytes ->
-                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-                        }
-                    }
                     if (remoteState.dynamicScreenSync && pcBitmap != null) {
-                        var liveViewFullscreen by remember { mutableStateOf(false) }
+                        var liveViewTall by remember { mutableStateOf(false) }
                         var liveViewZoom by remember { mutableStateOf(1f) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -845,9 +1299,9 @@ fun RemoteScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterChip(
-                                selected = liveViewFullscreen,
-                                onClick = { liveViewFullscreen = !liveViewFullscreen },
-                                label = { Text(if (liveViewFullscreen) "9:16 / Tall" else "Default") }
+                                selected = liveViewTall,
+                                onClick = { liveViewTall = !liveViewTall },
+                                label = { Text(if (liveViewTall) "Tall" else "Default", maxLines = 1, softWrap = false) }
                             )
                             AssistChip(
                                 onClick = { liveViewZoom = (liveViewZoom - 0.5f).coerceAtLeast(1f) },
@@ -861,8 +1315,17 @@ fun RemoteScreen(
                                 onClick = { liveViewZoom = (liveViewZoom + 0.5f).coerceAtMost(4f) },
                                 label = { Text("+") }
                             )
-                            if (liveViewZoom > 1f) {
-                                TextButton(onClick = { liveViewZoom = 1f }) { Text("Reset") }
+                            Spacer(Modifier.weight(1f))
+                            FilledTonalButton(
+                                onClick = { showFullscreenLiveView = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("open_fullscreen_live_view_button")
+                            ) {
+                                Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Full", maxLines = 1, softWrap = false)
                             }
                         }
                         Surface(
@@ -870,17 +1333,20 @@ fun RemoteScreen(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (liveViewFullscreen) 460.dp else 200.dp)
+                                .height(if (liveViewTall) 420.dp else 200.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .testTag("dynamic_pc_live_view")
                                 .remotePointerSurface(
                                     enabled = remoteState.status == RemoteClientStatus.CONNECTED,
-                                    selectTextMode = selectTextMode,
-                                    dragLockActive = dragLockActive,
+                                    holdModeActive = dragLockActive || selectTextMode,
                                     onResetPointer = onResetPointer,
                                     onMouseDelta = onMouseDelta,
-                                    onScroll = onScroll,
-                                    onClick = onClick
+                                    onScrollDelta = onScrollDelta,
+                                    onClick = { btn, act ->
+                                        tapHaptic()
+                                        onClick(btn, act)
+                                    },
+                                    onThreeFingerGesture = handleThreeFingerGesture
                                 )
                         ) {
                             Image(
@@ -1007,28 +1473,14 @@ fun RemoteScreen(
                         )
                     }
 
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Dynamic Cursor Sensitivity",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = String.format(java.util.Locale.US, "%.2fx", remoteState.sensitivity),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Slider(
-                            value = remoteState.sensitivity,
-                            onValueChange = onSensitivityChanged,
-                            valueRange = 0.5f..2.8f,
-                            modifier = Modifier.testTag("remote_sensitivity_slider")
-                        )
-                    }
+                    PointerPresetsSection(
+                        remoteState = remoteState,
+                        onPresetSelected = onPresetSelected,
+                        onSensitivityChanged = onSensitivityChanged,
+                        onAccelerationChanged = onAccelerationChanged,
+                        onScrollSpeedChanged = onScrollSpeedChanged,
+                        onHapticsChanged = onHapticsChanged
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1206,22 +1658,81 @@ private fun QuickKeyChip(
 }
 
 @Composable
+private fun TrackpadHoldPill(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    enabled: Boolean,
+    activeContainerColor: androidx.compose.ui.graphics.Color,
+    activeContentColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when {
+        active -> activeContainerColor
+        enabled -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val contentColor = when {
+        active -> activeContentColor
+        enabled -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(
+            width = if (active) 1.5.dp else 1.dp,
+            color = if (active) activeContainerColor else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun Modifier.remotePointerSurface(
     enabled: Boolean,
-    selectTextMode: Boolean,
-    dragLockActive: Boolean,
+    holdModeActive: Boolean,
     onResetPointer: () -> Unit,
     onMouseDelta: (dxPx: Float, dyPx: Float, dtMs: Long) -> Unit,
-    onScroll: (wheelDelta: Int, horizontal: Boolean) -> Unit,
-    onClick: (button: String, action: String) -> Unit
+    onScrollDelta: (dxPx: Float, dyPx: Float) -> Unit,
+    onClick: (button: String, action: String) -> Unit,
+    onThreeFingerGesture: (String) -> Unit = {}
 ): Modifier {
     val currentEnabled by rememberUpdatedState(enabled)
-    val currentSelectText by rememberUpdatedState(selectTextMode)
-    val currentDragLock by rememberUpdatedState(dragLockActive)
+    val currentHoldMode by rememberUpdatedState(holdModeActive)
     val currentReset by rememberUpdatedState(onResetPointer)
     val currentDelta by rememberUpdatedState(onMouseDelta)
-    val currentScroll by rememberUpdatedState(onScroll)
+    val currentScrollDelta by rememberUpdatedState(onScrollDelta)
     val currentClick by rememberUpdatedState(onClick)
+    val currentThreeFinger by rememberUpdatedState(onThreeFingerGesture)
 
     return this.pointerInput(Unit) {
         var lastTapUpMs = 0L
@@ -1235,62 +1746,119 @@ private fun Modifier.remotePointerSurface(
             var prevTime = downTime
             var totalMove = 0f
             var maxPointers = 1
-            var twoFingerScrollAccumY = 0f
-            var twoFingerScrollAccumX = 0f
-            var selectionDragging = false
-            // Standard laptop gesture: double-tap-and-hold to drag files or select text smoothly.
-            val doubleTapHoldCandidate = (downTime - lastTapUpMs) in 1L..320L
+            var tempDragActive = false
+            var threeFingerFired = false
+            var threeFingerAccumDx = 0f
+            var threeFingerAccumDy = 0f
+            // Explicit previous positions per pointerId enforce pure relative delta tracking
+            val prevPositions = HashMap<PointerId, Offset>()
+            prevPositions[firstDown.id] = firstDown.position
+
+            // Laptop gesture: quick double-tap-and-hold drags temporarily when neither lock pill is active
+            val doubleTapHoldCandidate = !currentHoldMode && (downTime - lastTapUpMs) in 1L..300L
 
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Main)
                 val pressed = event.changes.filter { it.pressed }
                 if (pressed.isEmpty()) break
-                maxPointers = maxOf(maxPointers, pressed.size)
 
+                maxPointers = maxOf(maxPointers, pressed.size)
                 val now = System.currentTimeMillis()
-                val dt = (now - prevTime).coerceAtLeast(1L)
+                val dt = (now - prevTime).coerceIn(1L, 80L)
                 prevTime = now
 
-                if (pressed.size == 1 && maxPointers == 1) {
-                    val change = pressed.first()
-                    val delta = change.positionChange()
-                    val dist = hypot(delta.x, delta.y)
-                    totalMove += dist
-                    if ((currentSelectText || doubleTapHoldCandidate) && !currentDragLock && !selectionDragging && totalMove > 6f) {
-                        selectionDragging = true
-                        currentClick("left", "down")
+                if (pressed.size >= 3) {
+                    var sumDx = 0f
+                    var sumDy = 0f
+                    var validCount = 0
+                    val nextMap = HashMap<PointerId, Offset>(pressed.size)
+                    for (change in pressed) {
+                        val prev = prevPositions[change.id]
+                        if (prev != null) {
+                            sumDx += (change.position.x - prev.x)
+                            sumDy += (change.position.y - prev.y)
+                            validCount++
+                        }
+                        nextMap[change.id] = change.position
+                        change.consume()
                     }
-                    if (dist > 0.25f) {
-                        currentDelta(delta.x, delta.y, dt)
+                    prevPositions.clear()
+                    prevPositions.putAll(nextMap)
+                    if (validCount > 0 && !threeFingerFired) {
+                        threeFingerAccumDx += sumDx / validCount
+                        threeFingerAccumDy += sumDy / validCount
+                        totalMove += hypot(sumDx / validCount, sumDy / validCount)
+                        val threshold = 72f
+                        if (abs(threeFingerAccumDx) >= threshold && abs(threeFingerAccumDx) > abs(threeFingerAccumDy) * 1.15f) {
+                            threeFingerFired = true
+                            currentThreeFinger(if (threeFingerAccumDx < 0f) "swipe_left" else "swipe_right")
+                        } else if (abs(threeFingerAccumDy) >= threshold && abs(threeFingerAccumDy) > abs(threeFingerAccumDx) * 1.15f) {
+                            threeFingerFired = true
+                            currentThreeFinger(if (threeFingerAccumDy < 0f) "swipe_up" else "swipe_down")
+                        }
+                    }
+                } else if (pressed.size == 1 && maxPointers == 1) {
+                    val change = pressed.first()
+                    val prev = prevPositions[change.id]
+                    prevPositions.clear()
+                    prevPositions[change.id] = change.position
+                    if (prev != null) {
+                        val dx = change.position.x - prev.x
+                        val dy = change.position.y - prev.y
+                        val dist = hypot(dx, dy)
+                        totalMove += dist
+                        if (doubleTapHoldCandidate && !tempDragActive && totalMove > 8f) {
+                            tempDragActive = true
+                            currentClick("left", "drag_start")
+                        }
+                        if (dist > 0.1f) {
+                            currentDelta(dx, dy, dt)
+                        }
                     }
                     change.consume()
-                } else if (pressed.size >= 2) {
-                    val avgDy = pressed.map { it.positionChange().y }.average().toFloat()
-                    val avgDx = pressed.map { it.positionChange().x }.average().toFloat()
-                    totalMove += hypot(avgDx, avgDy)
-                    twoFingerScrollAccumY += avgDy
-                    twoFingerScrollAccumX += avgDx
-
-                    if (abs(twoFingerScrollAccumY) >= 14f) {
-                        val wheel = (-twoFingerScrollAccumY * 4.5f).roundToInt()
-                        currentScroll(wheel, false)
-                        twoFingerScrollAccumY = 0f
+                } else if (pressed.size == 2 && maxPointers == 2) {
+                    var sumDx = 0f
+                    var sumDy = 0f
+                    var validCount = 0
+                    val nextMap = HashMap<PointerId, Offset>(pressed.size)
+                    for (change in pressed) {
+                        val prev = prevPositions[change.id]
+                        if (prev != null) {
+                            sumDx += (change.position.x - prev.x)
+                            sumDy += (change.position.y - prev.y)
+                            validCount++
+                        }
+                        nextMap[change.id] = change.position
+                        change.consume()
                     }
-                    if (abs(twoFingerScrollAccumX) >= 18f) {
-                        val hWheel = (twoFingerScrollAccumX * 4.5f).roundToInt()
-                        currentScroll(hWheel, true)
-                        twoFingerScrollAccumX = 0f
+                    prevPositions.clear()
+                    prevPositions.putAll(nextMap)
+                    if (validCount > 0) {
+                        val avgDx = sumDx / validCount
+                        val avgDy = sumDy / validCount
+                        totalMove += hypot(avgDx, avgDy)
+                        if (hypot(avgDx, avgDy) > 0.25f) {
+                            currentScrollDelta(avgDx, avgDy)
+                        }
                     }
-                    pressed.forEach { it.consume() }
+                } else {
+                    // Transitioning down from 2+ or 3+ fingers: update position map without jumping cursor
+                    prevPositions.clear()
+                    pressed.forEach {
+                        prevPositions[it.id] = it.position
+                        it.consume()
+                    }
                 }
             }
 
-            if (selectionDragging) {
+            if (tempDragActive) {
                 currentClick("left", "up")
-            } else {
+            } else if (!currentHoldMode && !threeFingerFired) {
                 val elapsed = System.currentTimeMillis() - downTime
-                if (totalMove < 14f && elapsed < 260L) {
-                    if (maxPointers >= 2) {
+                if (totalMove < 18f && elapsed < 280L) {
+                    if (maxPointers >= 3) {
+                        currentThreeFinger("tap")
+                    } else if (maxPointers == 2) {
                         currentClick("right", "click")
                     } else {
                         val now = System.currentTimeMillis()

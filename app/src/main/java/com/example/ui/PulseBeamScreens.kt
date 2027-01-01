@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,35 +11,50 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ActiveTransferProgress
 import com.example.model.HotspotStatus
@@ -165,8 +181,76 @@ fun ReceivedScreen(
     receivedFiles: List<ReceivedFileItem>,
     onOpenFile: (ReceivedFileItem) -> Unit,
     onClearHistory: () -> Unit,
+    onMoveSelectedFiles: (ids: Set<String>, destinationSubfolder: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(receivedFiles) {
+        val validIds = receivedFiles.mapTo(mutableSetOf()) { it.id }
+        selectedIds = selectedIds.intersect(validIds)
+        if (selectedIds.isEmpty()) showMoveDialog = false
+    }
+
+    if (showMoveDialog && selectedIds.isNotEmpty()) {
+        val quickFolders = listOf("PulseBeam", "Documents", "Images", "Work", "Archives")
+        var destination by remember { mutableStateOf("Documents") }
+        AlertDialog(
+            onDismissRequest = { showMoveDialog = false },
+            icon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+            title = { Text("Move ${selectedIds.size} file(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose a folder inside Downloads:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickFolders) { folder ->
+                            FilterChip(
+                                selected = destination.equals(folder, ignoreCase = true),
+                                onClick = { destination = folder },
+                                label = { Text(folder, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = destination,
+                        onValueChange = { destination = it },
+                        label = { Text("Destination folder") },
+                        prefix = { Text("Downloads/") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("received_move_destination_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val idsToMove = selectedIds
+                        val target = destination.trim().ifBlank { "PulseBeam" }
+                        showMoveDialog = false
+                        selectedIds = emptySet()
+                        onMoveSelectedFiles(idsToMove, target)
+                    },
+                    enabled = destination.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_received_move_button")
+                ) {
+                    Text("Move Here")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMoveDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -180,18 +264,18 @@ fun ReceivedScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Received from Windows",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "Saved atomically to Downloads/PulseBeam",
+                        text = "Select files to move directly to any Downloads folder",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (receivedFiles.isNotEmpty()) {
+                if (receivedFiles.isNotEmpty() && selectedIds.isEmpty()) {
                     TextButton(
                         onClick = onClearHistory,
                         modifier = Modifier
@@ -201,6 +285,75 @@ fun ReceivedScreen(
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("Clear")
+                    }
+                }
+            }
+        }
+
+        if (selectedIds.isNotEmpty()) {
+            item(key = "contextual_move_bar") {
+                AnimatedVisibility(visible = selectedIds.isNotEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("received_move_action_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { selectedIds = emptySet() },
+                                modifier = Modifier.testTag("clear_selection_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear selection",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Text(
+                                text = "${selectedIds.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (selectedIds.size == receivedFiles.size) {
+                                        emptySet()
+                                    } else {
+                                        receivedFiles.mapTo(mutableSetOf()) { it.id }
+                                    }
+                                },
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(if (selectedIds.size == receivedFiles.size) "None" else "All")
+                            }
+                            Button(
+                                onClick = { showMoveDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("move_selected_received_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DriveFileMove,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Move", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -216,8 +369,14 @@ fun ReceivedScreen(
             }
         } else {
             items(receivedFiles, key = { it.id }) { item ->
+                val isSelected = item.id in selectedIds
                 ReceivedFileCard(
                     item = item,
+                    selected = isSelected,
+                    selectionMode = selectedIds.isNotEmpty(),
+                    onToggleSelect = {
+                        selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                    },
                     onOpenFile = { onOpenFile(item) }
                 )
             }

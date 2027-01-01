@@ -161,6 +161,107 @@ class FileStorageHelper(private val context: Context) {
         )
     }
 
+    fun moveReceivedFile(
+        item: ReceivedFileItem,
+        destinationSubfolder: String
+    ): ReceivedFileItem {
+        val cleanSubfolder = sanitizeSubfolderPath(destinationSubfolder)
+            .ifBlank { "PulseBeam" }
+        val targetLabel = "Downloads/$cleanSubfolder"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.contentUriString != null) {
+            val uri = Uri.parse(item.contentUriString)
+            val resolver = context.contentResolver
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$cleanSubfolder"
+            val updated = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                }
+                resolver.update(uri, values, null, null) > 0
+            }.getOrDefault(false)
+            if (updated) {
+                return item.copy(locationLabel = targetLabel)
+            }
+
+            // Fallback: copy into a new MediaStore entry in the target folder, then delete the old one.
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, IntegrityUtils.sanitizeFileName(item.name))
+                put(MediaStore.Downloads.MIME_TYPE, item.mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val newUri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Could not create destination file in $targetLabel")
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    resolver.openOutputStream(newUri)?.use { output ->
+                        input.copyTo(output, bufferSize = 256 * 1024)
+                        output.flush()
+                    } ?: throw IllegalStateException("Could not open destination stream")
+                } ?: throw IllegalStateException("Source file is no longer available")
+                resolver.update(
+                    newUri,
+                    ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                    null,
+                    null
+                )
+                runCatching { resolver.delete(uri, null, null) }
+                return item.copy(
+                    locationLabel = targetLabel,
+                    contentUriString = newUri.toString(),
+                    localFilePath = null
+                )
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(newUri, null, null) }
+                throw t
+            }
+        }
+
+        val sourcePath = item.localFilePath
+            ?: throw IllegalStateException("File location unavailable for move")
+        val srcFile = File(sourcePath)
+        if (!srcFile.exists()) {
+            throw IllegalStateException("Source file not found")
+        }
+        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        val destDir = File(baseDir, cleanSubfolder)
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw IllegalStateException("Could not create folder $cleanSubfolder")
+        }
+        if (srcFile.parentFile?.canonicalPath == destDir.canonicalPath) {
+            return item.copy(locationLabel = targetLabel)
+        }
+        val destFile = uniqueDestinationFile(destDir, srcFile.name)
+        val renamed = srcFile.renameTo(destFile)
+        if (!renamed) {
+            FileInputStream(srcFile).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 256 * 1024)
+                    output.fd.sync()
+                }
+            }
+            srcFile.delete()
+        }
+        return item.copy(
+            name = destFile.name,
+            locationLabel = targetLabel,
+            localFilePath = destFile.absolutePath
+        )
+    }
+
+    internal fun sanitizeSubfolderPath(raw: String): String = Companion.sanitizeSubfolderPath(raw)
+
+    companion object {
+        internal fun sanitizeSubfolderPath(raw: String): String {
+            return raw.replace('\\', '/')
+                .split('/')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != "." && it != ".." }
+                .joinToString("/") { IntegrityUtils.sanitizeFileName(it) }
+        }
+    }
+
     private fun uniqueDestinationFile(dir: File, fileName: String): File {
         var candidate = File(dir, fileName)
         if (!candidate.exists()) return candidate
